@@ -1,0 +1,48 @@
+// Service worker: a página vem da rede (com reserva no cache); os demais arquivos abrem do cache
+// na hora e são atualizados em segundo plano. Subir CACHE a cada versão publicada.
+const CACHE = 'taskhub-v49';
+const ASSETS = ['./', './index.html', './styles.css', './app.js', './store.js', './config.js', './vendor/supabase.js', './manifest.webmanifest', './icon.svg', './brand/symbol.png', './fonts/inter.woff2', './fonts/manjari-Thin.woff2', './fonts/manjari-Regular.woff2', './fonts/manjari-Bold.woff2'];
+
+self.addEventListener('install', (e) => {
+  // cache: 'reload' evita pegar arquivo velho do cache HTTP do navegador.
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+  );
+});
+
+const keep = (req, res) => {
+  if (res && res.ok && res.type === 'basic') { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
+  return res;
+};
+// Rede com prazo: com sinal ruim, cai para o cache em 3 s em vez de ficar esperando.
+function netFirst(req) {
+  return new Promise((resolve) => {
+    let done = false;
+    const fallback = () => caches.match(req).then((m) => m || caches.match('./index.html')).then((m) => { if (!done && m) { done = true; resolve(m); } return m; });
+    const timer = setTimeout(fallback, 3000);
+    fetch(req)
+      .then((res) => { clearTimeout(timer); keep(req, res); if (!done) { done = true; resolve(res); } })
+      .catch(() => { clearTimeout(timer); fallback().then((m) => { if (!done) { done = true; resolve(m || Response.error()); } }); });
+  });
+}
+function cacheFirst(req) {
+  return caches.match(req).then((hit) => {
+    const net = fetch(req).then((res) => keep(req, res)).catch(() => hit);
+    return hit || net;
+  });
+}
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin || new URL(req.url).pathname.startsWith('/api/')) return;
+  e.respondWith(req.mode === 'navigate' ? netFirst(req) : cacheFirst(req));
+});
+
+// Tocar no aviso do Pomodoro traz o app para a frente.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => (list[0] ? list[0].focus() : self.clients.openWindow('./'))));
+});
