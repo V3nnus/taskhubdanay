@@ -17,6 +17,32 @@ function startTimer(t) {
   if (wasTodo) setStatus(t, 'doing');
   else logActivity('play', taskMsg(t), t.project_id, t.id);
 }
+// Cronômetro esquecido: depois de 4 horas seguidas, pergunta uma vez se o tempo está certo.
+const TIMER_LONG = 4 * 3600;
+const sinceTimer = (t) => Math.max(0, (Date.now() - Date.parse(t.timer_started_at)) / 1000);
+function checkForgotten() {
+  if (overlay.firstElementChild || document.hidden || S.loading || S.loadError) return;
+  const t = activeTasks().find((x) => x.timer_started_at && sinceTimer(x) > TIMER_LONG);
+  if (!t) return;
+  let ack = '';
+  try { ack = localStorage.getItem('taskhub:timerack') || ''; } catch (e) {}
+  if (ack === t.timer_started_at) return;
+  forgottenDialog(t);
+}
+const hmFields = (sec, id) => `<div class="hm"><label><input class="input num" type="number" inputmode="numeric" min="0" max="999" id="${id}-h" value="${Math.floor(sec / 3600)}" aria-label="Horas"> h</label><label><input class="input num" type="number" inputmode="numeric" min="0" max="59" id="${id}-m" value="${Math.floor((sec % 3600) / 60)}" aria-label="Minutos"> min</label></div>`;
+function hmRead(id) {
+  const n = (k, max) => { const el = document.getElementById(`${id}-${k}`); return clamp(Math.floor(Number(el && el.value) || 0), 0, max); };
+  return n('h', 999) * 3600 + n('m', 59) * 60;
+}
+function forgottenDialog(t) {
+  const st = new Date(t.timer_started_at), sec = sinceTimer(t);
+  blurIn(overlay); overlay.innerHTML = `<div class="overlay center" data-action="timer-keep" data-id="${t.id}"><div class="dialog" role="alertdialog" aria-label="Cronômetro ligado há muito tempo" aria-describedby="fg-text">
+      <h2>O cronômetro ficou ligado?</h2>
+      <p class="dlg-text" id="fg-text">“${esc(t.title)}” está contando desde ${dayLabel(t.timer_started_at).toLowerCase()} às ${timeLabel(t.timer_started_at)}. Ajuste o tempo desta vez, se precisar.</p>
+      <div class="field"><span class="lbl">Tempo desta vez</span>${hmFields(sec, 'fg')}</div>
+      <div class="acts"><button type="button" class="btn ghost" data-action="timer-keep" data-id="${t.id}">Continuar contando</button><div class="r"><button type="button" class="btn primary" data-action="timer-fix" data-id="${t.id}">Parar e salvar</button></div></div>
+    </div></div>`;
+}
 function playBtn(t, cls) {
   if (t.recurrence || t.status === 'done' || inArchive(t)) return '';
   const on = !!t.timer_started_at;
@@ -36,10 +62,10 @@ const pmark = (p, size) => (p ? (isGroup(p) ? `<span class="pmark fold ${size ||
 const pdot = (p) => (colorOf(p) ? `<i class="pdot" style="background:${colorOf(p)}"></i>` : '');
 const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : '#');
 const density = () => { try { return localStorage.getItem('taskhub:density') === 'compact' ? 'compact' : 'comfortable'; } catch (e) { return 'comfortable'; } };
-const saveDensity = (v) => { try { localStorage.setItem('taskhub:density', v); } catch (e) {} };
+const saveDensity = (v) => { try { localStorage.setItem('taskhub:density', v); } catch (e) {} prefsSoon(); };
 const applyDensity = () => { document.documentElement.dataset.density = density(); };
 
-function saveSort(v) { S.sort = v; try { localStorage.setItem('taskhub:sort', v); } catch (e) {} }
+function saveSort(v) { S.sort = v; try { localStorage.setItem('taskhub:sort', v); } catch (e) {} prefsSoon(); }
 function taskSorter() {
   if (S.sort === 'due') return (a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || b.priority - a.priority;
   if (S.sort === 'created') return (a, b) => b.created_at.localeCompare(a.created_at);
@@ -201,37 +227,6 @@ document.addEventListener('mouseover', (e) => {
   tip.style.top = Math.round(r.top - tip.offsetHeight - 8) + 'px';
 });
 
-// Revisão semanal
-function reviewView() {
-  const from = startOfDay(new Date());
-  from.setDate(from.getDate() - 6);
-  const all = realTasks();
-  const done = all.filter((t) => t.status === 'done' && t.completed_at && new Date(t.completed_at) >= from).sort((a, b) => b.completed_at.localeCompare(a.completed_at));
-  const live = activeTasks();
-  const stale = live.filter((t) => t.status !== 'done' && !t.timer_started_at && Date.now() - Date.parse(t.updated_at) > 7 * DAY_MS).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
-  const waiting = live.filter((t) => t.status === 'waiting' || t.status === 'approval');
-  const late = live.filter((t) => { const d = dueInfo(t); return d && d.overdue; });
-  const block = (title, items, empty) => `<section class="card" style="margin-top:14px"><h2>${title} <small>${items.length}</small></h2>
-      ${items.length ? `<div class="list">${items.map((t) => taskRow(t, 'proj')).join('')}</div>` : `<div class="empty sm"><p>${empty}</p></div>`}</section>`;
-  return `<div class="page-head"><div><h1>Revisão semanal</h1><p class="sub">${shortDate(ymd(from))} a ${shortDate(ymd(new Date()))}</p></div></div>
-      ${(() => {
-        const days = Array.from({ length: 7 }, (_, i) => { const d = addDays(from, i), k = ymd(d); return { d, n: done.filter((t) => ymd(new Date(t.completed_at)) === k).length }; });
-        const max = Math.max(1, ...days.map((x) => x.n)), top = Math.max(...days.map((x) => x.n));
-        const zero = (n, one, many) => `<span class="${n ? 'has' : ''}"><b>${n}</b> ${n === 1 ? one : many}</span>`;
-        return `<div class="rv-top">
-          <div class="stat hero"><b>${done.length}</b><span>${done.length === 1 ? 'concluída' : 'concluídas'} na semana</span></div>
-          <section class="card rv-week"><h2>Por dia</h2>
-            <div class="rv-bars" role="img" aria-label="Concluídas por dia: ${days.map((x) => `${x.d.toLocaleDateString('pt-BR', { weekday: 'long' })} ${x.n}`).join(', ')}">${days.map((x) => `<div class="rv-day ${top && x.n === top ? 'best' : ''}"><b>${x.n || ''}</b><i style="height:${Math.max(4, Math.round((x.n / max) * 100))}%"></i><span>${x.d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')}</span></div>`).join('')}</div>
-            <p class="rv-line">${zero(stale.length, 'parada há 7+ dias', 'paradas há 7+ dias')}${zero(waiting.length, 'aguardando', 'aguardando')}${zero(late.length, 'atrasada', 'atrasadas')}</p>
-          </section></div>`;
-      })()}
-      ${block('Concluídas', done, 'Nada concluído nos últimos 7 dias.')}
-      ${stale.length ? block('Paradas', stale, '') : ''}
-      ${waiting.length ? block('Aguardando e em aprovação', waiting, '') : ''}
-      ${late.length ? block('Atrasadas', late, '') : ''}
-      ${timeReport()}`;
-}
-
 async function exportBackup() {
   const { json, partial } = await Store.exportAll(S);
   const link = document.createElement('a');
@@ -291,6 +286,8 @@ async function importBackup(file) {
   try { d = JSON.parse(await file.text()); } catch (e) { toast('Arquivo inválido.', 'error'); return; }
   const pick = (k) => (Array.isArray(d[k]) ? d[k].filter((r) => r && r.id).map((r) => { const { user_id, ...row } = r; return row; }) : []);
   const set = { projects: pick('projects'), milestones: pick('milestones'), tasks: pick('tasks'), activity: pick('activity'), water_log: pick('water_log'), finance_items: pick('finance_items'), finance_payments: pick('finance_payments'), finance_lines: pick('finance_lines'), finance_receipts: pick('finance_receipts'), finance_meal: pick('finance_meal'), ref_nodes: pick('ref_nodes'), ref_edges: pick('ref_edges') };
+  if (has14()) { set.pomo_log = pick('pomo_log'); set.project_templates = pick('project_templates'); } // aparência não entra: vale a deste aparelho
+  else set.tasks.forEach((t) => { delete t.due_time; delete t.archived_at; });
   set.projects.sort((a, b) => (a.parent_id ? 1 : 0) - (b.parent_id ? 1 : 0));
   { // pastas antes do que está dentro delas
     const by = new Map(set.ref_nodes.map((n) => [n.id, n])), depth = (n) => { let d = 0; for (let c = n; c && c.parent_id && by.has(c.parent_id) && d < 30; c = by.get(c.parent_id)) d++; return d; };
@@ -387,7 +384,7 @@ function runRecurrences() {
       const t = baseTask(p.id, p.task_counter, tpl.title, {
         id, description: tpl.description, priority: tpl.priority, labels: [...tpl.labels],
         checklist: tpl.checklist.map((c) => ({ id: uid(), text: c.text, done: false })),
-        due_date: occ, recur_source: tpl.id, links: (tpl.links || []).map((l) => ({ ...l, id: uid() }))
+        due_date: occ, recur_source: tpl.id, links: (tpl.links || []).map((l) => ({ ...l, id: uid() })), ...(tpl.due_time ? { due_time: tpl.due_time } : {})
       });
       S.tasks.push(t);
       // Só insere se o servidor ainda não tiver: não sobrescreve o que outro aparelho já concluiu.
@@ -410,12 +407,13 @@ function createTemplate(projectId, { title, priority, rec, start, extra }) {
 }
 
 /* ---------- formatação ---------- */
+const hourText = (s) => { const [h, m] = String(s).split(':'); return `${+h}h${m && m !== '00' ? m : ''}`; }; // "14:30" → "14h30"
 function dueInfo(t) {
   if (!t.due_date) return null;
   const dt = parseYMD(t.due_date);
   const diff = Math.round((dt - startOfDay(new Date())) / DAY_MS);
   const label = diff === 0 ? 'Hoje' : diff === 1 ? 'Amanhã' : diff === -1 ? 'Ontem' : `${dt.getDate()} ${MONTHS[dt.getMonth()]}`;
-  return { label, overdue: diff < 0 && t.status !== 'done', diff };
+  return { label: t.due_time ? `${label}, ${hourText(t.due_time)}` : label, overdue: diff < 0 && t.status !== 'done', diff };
 }
 function dayLabel(iso) {
   const d = new Date(iso);

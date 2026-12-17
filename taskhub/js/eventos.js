@@ -8,7 +8,8 @@ function addLabel(t, raw) {
   updateTask(t, { labels: [...t.labels, v] });
 }
 function afterTaskChange(id) {
-  render();
+  refresh();
+  markOpen();
   if (drawerId && (!id || drawerId === id)) refreshDrawer();
 }
 const reduceMotion = () => motionOff();
@@ -20,8 +21,6 @@ function toggleTask(id, row) {
   const go = () => {
     const finishing = t.status !== 'done';
     const prev = { status: t.status, completed_at: t.completed_at };
-    const today = ymd(new Date()), forToday = (x) => x.status === 'doing' || (x.due_date && x.due_date <= today);
-    const wasToday = finishing && forToday(t);
     if (finishing) {
       S.justDone = t.id; setTimeout(() => { S.justDone = null; }, 800);
       try { if (navigator.vibrate && !reduceMotion()) navigator.vibrate(12); } catch (err) {}
@@ -29,7 +28,6 @@ function toggleTask(id, row) {
     setStatus(t, finishing ? 'done' : 'todo');
     afterTaskChange(id);
     if (!finishing) return;
-    if (wasToday && !activeTasks().some((x) => x.status !== 'done' && !x.recurrence && forToday(x))) setTimeout(spinLogo, 60);
     // Concluir sem querer (toque ou swipe) tem volta rápida pelo aviso.
     const act = S.activity[0] && S.activity[0].task_id === t.id && S.activity[0].type === 'done' ? S.activity[0] : null;
     if (lastDoneUndo) lastDoneUndo.finish(false);
@@ -58,8 +56,10 @@ document.addEventListener('click', (e) => {
     setDrawerMenu(false);
     if (e.target.matches('[data-action="close-overlay-bg"]')) return; // o primeiro toque fora só fecha o menu
   }
+  if (e.target.closest('.desc-view a')) return; // link dentro da descrição: abre o link, não o campo
   const el = e.target.closest('[data-action]');
   if (!el) return;
+  if (selClick(e, el)) return;
   if (el.closest('.sheet') && !['appearance', 'new-project', 'quick-due', 'sheet-recurring'].includes(el.dataset.action)) closeOverlay();
   const a = el.dataset.action;
   const id = el.dataset.id;
@@ -123,6 +123,7 @@ document.addEventListener('click', (e) => {
     }
     case 'home-reset':
       try { localStorage.removeItem('taskhub:homecfg'); localStorage.removeItem('taskhub:home'); } catch (e) {}
+      prefsSoon();
       render();
       announce('Visão geral restaurada ao padrão');
       break;
@@ -138,7 +139,7 @@ document.addEventListener('click', (e) => {
     }
     case 'proj-fold': { if (foldSet.has(id)) foldSet.delete(id); else foldSet.add(id); saveFold(); refreshProjectViews(); if (el.closest('.sheet')) refreshSheet(); break; }
     case 'search': searchDialog(); break;
-    case 'search-open': openFound(el.dataset.kind, id, el.dataset.line); break;
+    case 'search-open': if (el.dataset.kind === 'cmd') runCommand(id); else openFound(el.dataset.kind, id, el.dataset.line); break;
     case 'd-menu': {
       const m = overlay.querySelector('#d-menu');
       if (m) setDrawerMenu(m.hidden);
@@ -248,6 +249,7 @@ document.addEventListener('click', (e) => {
       if (q && q.getClientRects().length) q.focus(); else newTaskSheet();
       break;
     }
+    case 'today-more': S.todayAll = !S.todayAll; refresh(); break;
     case 'toggle-done': S.showDone = !S.showDone; renderTasksArea(); break;
     case 'toggle-task': toggleTask(id, el.closest('.task')); break;
     case 'toggle-timer': {
@@ -257,9 +259,41 @@ document.addEventListener('click', (e) => {
       afterTaskChange(null);
       break;
     }
+    case 'timer-keep': {
+      if (el.classList.contains('overlay') && e.target !== el) break;
+      const t = getTask(id);
+      if (t) lsSet('taskhub:timerack', t.timer_started_at);
+      closeOverlay();
+      break;
+    }
+    case 'timer-fix': {
+      const t = getTask(id), sec = hmRead('fg');
+      if (!t || !t.timer_started_at) { closeOverlay(); break; }
+      const prev = { time_spent: t.time_spent, timer_started_at: t.timer_started_at };
+      updateTask(t, { time_spent: (t.time_spent || 0) + sec, timer_started_at: null });
+      logActivity('pause', taskMsg(t), t.project_id, t.id);
+      lsSet('taskhub:timerack', prev.timer_started_at);
+      closeOverlay(); render();
+      undoable(`Tempo salvo: ${hours(sec)}`, () => { if (getTask(t.id) && !t.timer_started_at) { updateTask(t, prev); render(); } }, () => {});
+      break;
+    }
+    case 'time-edit': { S.timeEdit = !S.timeEdit; refreshDrawer(); const i = document.getElementById(S.timeEdit ? 'tf-h' : ''); if (i) { i.focus(); i.select(); } break; }
+    case 'time-save': {
+      const t = getTask(drawerId), sec = hmRead('tf');
+      if (!t) break;
+      const prev = t.time_spent || 0;
+      S.timeEdit = false;
+      if (sec !== prev) {
+        updateTask(t, { time_spent: sec });
+        undoable('Tempo corrigido', () => { if (getTask(t.id)) { updateTask(t, { time_spent: prev }); afterTaskChange(t.id); } }, () => {});
+      }
+      afterTaskChange(t.id);
+      break;
+    }
     case 'reset-time': {
       const t = getTask(drawerId);
       if (!t) break;
+      S.timeEdit = false;
       const prev = { time_spent: t.time_spent, timer_started_at: t.timer_started_at };
       updateTask(t, { time_spent: 0, timer_started_at: null });
       afterTaskChange(t.id);
@@ -277,7 +311,7 @@ document.addEventListener('click', (e) => {
       const form = el.closest('form');
       if (form && form.elements.due) { form.elements.due.value = day; form.querySelectorAll('.qd-btn').forEach((b) => b.classList.toggle('on', b === el)); break; }
       const t = getTask(drawerId);
-      if (t) { updateTask(t, { due_date: day }); render(); refreshDrawer(); }
+      if (t) { updateTask(t, { due_date: day }); afterTaskChange(t.id); }
       break;
     }
     case 'fin-month': S.finMonth = addMonths(S.finMonth, parseInt(el.dataset.value, 10) || 0); render(); break;
@@ -377,7 +411,7 @@ document.addEventListener('click', (e) => {
     }
     case 'late-fold': { const k = el.dataset.value; if (lateOpen.has(k)) lateOpen.delete(k); else lateOpen.add(k); const box = document.getElementById('fin-list-box'); if (box) { box.innerHTML = finListHtml(finMonthList(S.finMonth)); const b = box.querySelector(`[data-action="late-fold"][data-value="${k}"]`); if (b) b.focus({ preventScroll: true }); } break; }
     case 'board-tab': S.boardTab = el.dataset.value; renderTasksArea(); break;
-    case 'new-task-sheet': newTaskSheet(); break;
+    case 'new-task-sheet': newTaskSheet(S.route.view === 'calendar' && calMob() && calMode() === 'month' ? { due: ymd(calRef()) } : {}); break;
     case 'open-task': islandOpen = false; openDrawer(id); break;
     case 'island-open': islandToggle(true); break;
     case 'island-close': islandToggle(false); break;
@@ -407,7 +441,25 @@ document.addEventListener('click', (e) => {
     }
     case 'remove-label': {
       const t = getTask(drawerId);
-      if (t) { updateTask(t, { labels: t.labels.filter((l) => l !== el.dataset.value) }); afterTaskChange(t.id); }
+      if (t) { updateTask(t, { labels: t.labels.filter((l) => l !== el.dataset.value) }); afterTaskChange(t.id); const i = document.getElementById('d-label'); if (i) i.focus(); }
+      break;
+    }
+    case 'add-label': { const t = getTask(drawerId); if (t) { addLabel(t, el.dataset.value); afterTaskChange(t.id); const i = document.getElementById('d-label'); if (i) i.focus(); } break; }
+    case 'set-ms': { DPOP = null; const t = getTask(drawerId); if (t) { updateTask(t, { milestone_id: el.dataset.value || null }); afterTaskChange(t.id); } break; }
+    case 'desc-edit': editDesc(); break;
+    case 'd-step': stepTask(Number(el.dataset.value)); break;
+    case 'd-done': { const b = overlay.querySelector('.drawer'); toggleTask(drawerId, null); if (b) { const n = overlay.querySelector('[data-action="d-done"]'); if (n) n.focus(); } break; }
+    case 'd-focus': {
+      const t = getTask(drawerId);
+      if (!t) break;
+      if (PM.running && PM.taskId === t.id) pomoPause();
+      else {
+        if (t.timer_started_at) stopTimer(t, true); // um relógio por vez: o foco soma o tempo no fim
+        if (PM.mode !== 'focus' || PM.taskId !== t.id) pomoSetMode('focus');
+        PM.taskId = t.id; pomoStart();
+        if (t.status === 'todo') setStatus(t, 'doing');
+      }
+      afterTaskChange(t.id);
       break;
     }
     case 'ref-new': refDialog(null, el.dataset.value, S.route.ref || ''); break;
@@ -466,6 +518,9 @@ document.addEventListener('click', (e) => {
     case 'pomo-toggle': if (PM.running) pomoPause(); else pomoStart(); render(); break;
     case 'pomo-reset': PM.running = false; PM.remaining = pomoTotal(); savePomo(); render(); break;
     case 'pomo-skip': pomoSetMode(pomoNext()); render(); break;
+    case 'pomo-cfg': S.pomoCfg = !S.pomoCfg; render(); { const b = document.querySelector('[data-action="pomo-cfg"]'); if (b) b.focus({ preventScroll: true }); } break;
+    case 'pomo-pick-open': S.pomoPick = !S.pomoPick; render(); { const i = document.getElementById(S.pomoPick ? 'pomo-q' : 'pomo-pick-btn'); if (i) i.focus({ preventScroll: true }); } break;
+    case 'pomo-pick': PM.taskId = el.dataset.value || null; S.pomoPick = false; savePomo(); render(); { const b = document.getElementById('pomo-pick-btn'); if (b) b.focus({ preventScroll: true }); } break;
     case 'pomo-mode': pomoSetMode(el.dataset.value); render(); break;
   }
 });
@@ -480,12 +535,11 @@ document.addEventListener('submit', async (e) => {
     const title = input.value.trim();
     const p = getProject(S.route.id);
     if (!title || !p) return;
-    const { title: name, ...extra } = parseQuick(title);
-    createTask(p.id, name, extra);
+    const msg = quickCreate(p.id, parseQuick(title));
     input.value = '';
-    render();
+    refresh();
+    quickRead(document.getElementById('quick'));
     document.getElementById('quick').focus();
-    const msg = quickSummary({ ...extra });
     if (msg) toast(msg);
   } else if (kind === 'project') {
     const f = new FormData(form);
@@ -506,6 +560,7 @@ document.addEventListener('submit', async (e) => {
       render();
     } else {
       const p = createProject({ ...data, is_group: isG, parent_id: isG || !par ? null : par.id });
+      if (f.get('model')) modelApply(p, String(f.get('model')));
       closeOverlay();
       location.hash = `#/p/${p.id}`;
       render();
@@ -575,11 +630,14 @@ document.addEventListener('submit', async (e) => {
     const title = String(f.get('title')).trim();
     const p = getProject(String(f.get('project')));
     if (!title || !p) return;
-    const q = parseQuick(title), due = q.due_date || String(f.get('due')) || null, priority = q.priority || Number(f.get('priority')) || 3;
-    createTask(p.id, q.title, { priority, due_date: due, labels: q.labels });
+    const q = parseQuick(title), due = String(f.get('due')) || null;
+    if (!q.due_date && due) q.due_date = due;
+    if (!q.due_time && form.dataset.time) q.due_time = form.dataset.time;
+    if (!q.priority) q.priority = Number(f.get('priority')) || 3;
+    const msg = quickCreate(p.id, q);
     closeOverlay();
     render();
-    toast(quickSummary(q) || 'Tarefa criada');
+    toast(msg || 'Tarefa criada');
   } else if (kind === 'auth') {
     const f = new FormData(form);
     const email = String(f.get('email') || '').trim();
@@ -623,6 +681,7 @@ document.addEventListener('submit', async (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.closest && el.closest('[data-form="finline"]')) finSplitPreview();
+  if (el.id === 'pomo-q') { const b = document.getElementById('pomo-res'); if (b) b.innerHTML = pomoPickList(el.value); return; }
   if (el.id === 'gs-q') { const box = document.getElementById('gs-results'); if (box) { box.innerHTML = searchResults(el.value); box.scrollTop = 0; } }
   else if (el.id === 'd-ref-q') { const t = getTask(drawerId), box = document.getElementById('d-ref-res'); if (t && box) box.innerHTML = refPickResults(el.value, t); }
   else if (el.id === 'rf-tq') { const box = document.getElementById('rf-tres'); if (box) box.innerHTML = refTaskResults(el.value, el.dataset.ref); }
@@ -646,6 +705,7 @@ document.addEventListener('input', (e) => {
   descSave = () => { descSave = null; if (getTask(t.id) === t && t.description !== el.value) updateTask(t, { description: el.value }); };
   descTimer = setTimeout(flushDesc, 1000);
 });
+document.addEventListener('input', (e) => { if (e.target.id === 'd-desc') growDesc(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushDesc(); });
 window.addEventListener('pagehide', flushDesc);
 document.addEventListener('change', (e) => {
@@ -672,10 +732,10 @@ document.addEventListener('change', (e) => {
   if (el.id === 'water-goal') { waterSet({ goal: clamp(parseInt(el.value, 10) || waterGoal(), 1, 30) }); render(); return; }
   if (el.id === 'sheet-due') {
     const tt = getTask(el.closest('.sheet').dataset.task);
-    if (tt) { updateTask(tt, { due_date: el.value || null }); closeOverlay(); render(); toast('Prazo atualizado'); }
+    if (tt) { updateTask(tt, { due_date: el.value || null }); closeOverlay(); refresh(); toast('Prazo atualizado'); }
     return;
   }
-  if (ds.filter === 'sort') { S.sort = el.value; try { localStorage.setItem('taskhub:sort', S.sort); } catch (err) {} renderTasksArea(); updFilterDot(); return; }
+  if (ds.filter === 'sort') { saveSort(el.value); renderTasksArea(); updFilterDot(); return; }
   if (ds.filter === 'due' || ds.filter === 'label') { S.filters[ds.filter] = el.value; renderTasksArea(); updFilterDot(); return; }
   if (ds.filter === 'priority') { S.filters.priority = el.value; renderTasksArea(); updFilterDot(); return; }
   if (ds.pomo) {
@@ -684,9 +744,8 @@ document.addEventListener('change', (e) => {
       PM.cfg[ds.pomo] = clamp(parseInt(el.value, 10) || PM_DEFAULT().cfg[ds.pomo], 1, 180);
       if (!PM.running && ds.pomo === PM.mode) PM.remaining = pomoTotal();
     }
-    savePomo(); updatePomoLive(); return;
+    savePomo(); prefsSoon(); updatePomoLive(); return;
   }
-  if (el.id === 'pomo-task') { PM.taskId = el.value || null; savePomo(); return; }
   if (ds.recur) {
     if (ds.recur === 'freq') editRec((rec) => { rec.freq = el.value; if (rec.freq === 'weekly' && !(rec.days || []).length) rec.days = [new Date().getDay()]; });
     else if (ds.recur === 'interval') editRec((rec) => { rec.interval = clamp(parseInt(el.value, 10) || 1, 1, 365); });
@@ -697,13 +756,13 @@ document.addEventListener('change', (e) => {
   if (!t) return;
   if (el.id === 'd-title') {
     const v = el.value.trim();
-    if (v && v !== t.title) { updateTask(t, { title: v }); render(); } else el.value = t.title;
+    if (v && v !== t.title) { updateTask(t, { title: v }); refresh(); } else el.value = t.title;
+  } else if (el.id === 'd-time') {
+    updateTask(t, { due_time: el.value || null }); afterTaskChange(t.id);
   } else if (el.id === 'd-due') {
-    updateTask(t, { due_date: el.value || null }); render(); refreshDrawer();
+    updateTask(t, { due_date: el.value || null }); afterTaskChange(t.id);
   } else if (el.id === 'd-next') {
     if (el.value) { updateTask(t, { recur_next: el.value }); runRecurrences(); afterTaskChange(t.id); }
-  } else if (el.id === 'd-ms') {
-    updateTask(t, { milestone_id: el.value || null }); render();
   } else if (el.id === 'd-desc') {
     updateTask(t, { description: el.value });
   }
@@ -748,7 +807,7 @@ document.addEventListener('keydown', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.id === 'd-done') { e.preventDefault(); saveDoneInput(e.target); return; }
-  if (e.key === 'Tab' && overlay.firstElementChild) {
+  if (e.key === 'Tab' && modalOpen()) {
     const box = overlay.querySelector('.drawer, .dialog, .sheet');
     const f = box ? [...box.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled])')].filter((x) => x.offsetParent !== null) : [];
     if (f.length) {
@@ -766,6 +825,17 @@ document.addEventListener('keydown', (e) => {
     else if (!overlay.querySelector('.dialog form, .sheet form')) searchDialog(); // não descarta um formulário aberto
     return;
   }
+  // Menu de propriedade: setas andam pelas opções. Painel ao lado: setas trocam de tarefa.
+  const pop = e.target.closest && e.target.closest('.dpop[role="menu"], .prop.on');
+  if (pop && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const bs = [...overlay.querySelectorAll('.dpop[role="menu"] button')];
+    if (bs.length) { e.preventDefault(); const i = bs.indexOf(e.target); bs[clamp(i < 0 ? (e.key === 'ArrowDown' ? 0 : bs.length - 1) : i + (e.key === 'ArrowDown' ? 1 : -1), 0, bs.length - 1)].focus(); return; }
+  }
+  if (sideOpen() && !typing && !DPOP && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && !(e.target.closest && e.target.closest('[data-cl-grip], .heat, .d-menu, [data-hb-grip]'))) {
+    e.preventDefault(); stepTask(e.key === 'ArrowDown' ? 1 : -1); return;
+  }
+  if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('desc-view')) { e.preventDefault(); editDesc(); return; }
+  if (e.key === 'Escape' && e.target.id === 'd-desc') { e.preventDefault(); e.target.blur(); overlay.querySelector('.drawer').focus(); return; }
   const gs = e.target.closest && e.target.closest('.search-dialog');
   if (gs && ['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) {
     const input = document.getElementById('gs-q'), rows = [...gs.querySelectorAll('.search-row')], i = rows.indexOf(e.target);
@@ -776,10 +846,27 @@ document.addEventListener('keydown', (e) => {
     next.focus();
     return;
   }
+  if (e.target.closest && e.target.closest('.pk') && ['Escape', 'Enter', 'ArrowDown', 'ArrowUp'].includes(e.key)) {
+    const bs = [...document.querySelectorAll('#pomo-res button')], i = bs.indexOf(e.target);
+    if (e.key === 'Escape') { e.preventDefault(); S.pomoPick = false; render(); const b = document.getElementById('pomo-pick-btn'); if (b) b.focus(); return; }
+    if (e.key === 'Enter') { if (e.target.id === 'pomo-q' && bs[0]) { e.preventDefault(); bs[0].click(); } return; }
+    e.preventDefault();
+    const n = e.key === 'ArrowDown' ? bs[Math.min(i + 1, bs.length - 1)] : i > 0 ? bs[i - 1] : document.getElementById('pomo-q');
+    if (n) n.focus();
+    return;
+  }
   if (e.key === 'Escape' && overlay.querySelector('#d-menu:not([hidden])')) { e.preventDefault(); setDrawerMenu(false, true); return; }
+  // Menu de propriedade aberto no painel: Esc fecha só o menu.
+  if (e.key === 'Escape' && DPOP && overlay.querySelector('.dpop')) {
+    e.preventDefault();
+    const k = DPOP; DPOP = null; refreshDrawer();
+    const b = overlay.querySelector(`[data-action="d-pop"][data-value="${k}"]`); if (b) b.focus();
+    return;
+  }
   if (e.key === 'Escape') {
     if (pomoFull) { setPomoFull(false); return; }
     if (overlay.firstElementChild) closeOverlay();
+    else if (S.sel) selStop();
     else if (S.sidebarOpen) { S.sidebarOpen = false; render(); }
     return;
   }
@@ -788,9 +875,10 @@ document.addEventListener('keydown', (e) => {
     const t = getTask(drawerId);
     const raw = e.target.value;
     e.target.value = '';
-    if (t) { addLabel(t, raw); refreshDrawer(); render(); const i = document.getElementById('d-label'); if (i) i.focus(); }
+    if (t) { addLabel(t, raw); afterTaskChange(t.id); const i = document.getElementById('d-label'); if (i) i.focus(); }
     return;
   }
+  if (e.key === 'Enter' && /^tf-[hm]$/.test(e.target.id)) { e.preventDefault(); const b = overlay.querySelector('[data-action="time-save"]'); if (b) b.click(); return; }
   if (e.key === 'Enter' && e.target.id === 'd-link-url') { e.preventDefault(); addLink(); return; }
   if (e.key === 'Enter' && e.target.id === 'd-check') {
     e.preventDefault();
@@ -799,7 +887,7 @@ document.addEventListener('keydown', (e) => {
     e.target.value = '';
     if (t && raw) {
       updateTask(t, { checklist: [...t.checklist, { id: uid(), text: raw.slice(0, 160), done: false }] });
-      refreshDrawer(); render();
+      afterTaskChange(t.id);
       const i = document.getElementById('d-check'); if (i) i.focus();
     }
     return;
@@ -808,7 +896,7 @@ document.addEventListener('keydown', (e) => {
     openDrawer(e.target.dataset.id);
     return;
   }
-  if (typing || e.metaKey || e.ctrlKey || e.altKey || overlay.firstElementChild || S.loadError) return;
+  if (typing || e.metaKey || e.ctrlKey || e.altKey || modalOpen() || S.loadError) return;
   if (e.key === 'n' || e.key === 'N') {
     e.preventDefault();
     const btn = document.querySelector('[data-action="focus-quick"]');
@@ -825,7 +913,7 @@ document.addEventListener('focusout', (e) => {
     const t = getTask(drawerId);
     const raw = e.target.value;
     e.target.value = '';
-    if (t) { addLabel(t, raw); setTimeout(() => { refreshDrawer(); render(); }, 0); }
+    if (t) { addLabel(t, raw); setTimeout(() => afterTaskChange(t.id), 0); }
   }
 });
 

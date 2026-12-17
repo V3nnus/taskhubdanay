@@ -3,7 +3,7 @@
    Utilidades, estado, persistência, desfazer e ações de domínio. */
 'use strict';
 
-const VERSION = 'v61'; // mesmo número do CACHE no sw.js
+const VERSION = 'v70'; // mesmo número do CACHE no sw.js
 const CFG = window.TASKHUB_CONFIG || {};
 const APP_NAME = CFG.APP_NAME || 'Taskhub';
 
@@ -99,6 +99,7 @@ const icons = {
   layers: '<path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/>',
   image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/>',
   grip: '<g fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></g>',
+  flag: '<path d="M6 21V4M6 5h11l-2.5 4L17 13H6"/>',
   updown: '<path d="M8 20V5M8 5 4.5 8.5M8 5l3.5 3.5M16 4v15M16 19l-3.5-3.5M16 19l3.5-3.5"/>'
 };
 const icon = (n, s = 18) =>
@@ -139,7 +140,7 @@ const ACT = {
 
 /* ---------- estado ---------- */
 const S = {
-  projects: [], tasks: [], activity: [], milestones: [], refs: [], refEdges: [], water: [], finItems: [], finPays: [], finLines: [], finRecs: [], finMeal: [], finTab: 'month', finF: { q: '', type: 'all', status: 'all', sort: 'due' }, finMonth: (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; })(), user: null, loading: true, loadError: false,
+  projects: [], tasks: [], activity: [], milestones: [], refs: [], refEdges: [], pomo: [], templates: [], prefs: [], water: [], finItems: [], finPays: [], finLines: [], finRecs: [], finMeal: [], finTab: 'month', finF: { q: '', type: 'all', status: 'all', sort: 'due' }, finMonth: (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; })(), user: null, loading: true, loadError: false,
   hideValues: (() => { try { return localStorage.getItem('taskhub:hidevalues') === '1'; } catch (e) { return false; } })(),
   heatDay: null, justDone: null, waterEdit: false, filtersOpen: false, boardTab: 'todo',
   sort: (() => { try { const v = localStorage.getItem('taskhub:sort'); return SORTS[v] ? v : 'priority'; } catch (e) { return 'priority'; } })(),
@@ -152,6 +153,7 @@ const overlay = document.getElementById('overlay');
 let drawerId = null, DPOP = null; // DPOP: menu de propriedade aberto no painel
 let dragId = null, pdragId = null;
 let lastSync = 0;
+let pendingShare = false; // conteúdo vindo do menu Compartilhar do Android
 let pendingNew = false; // atalho do ícone: abre a folha "Nova tarefa"
 let dlgRec = null; // recorrência em edição no diálogo "Nova recorrente"
 
@@ -182,8 +184,21 @@ const foldSet = (() => { try { const v = JSON.parse(localStorage.getItem('taskhu
 const saveFold = () => { try { localStorage.setItem('taskhub:fold', JSON.stringify([...foldSet])); } catch (e) {} };
 const archivedProjects = () => S.projects.filter(isArchived).sort((a, b) => b.archived_at.localeCompare(a.archived_at));
 const archivedTop = () => archivedProjects().filter((p) => { const g = parentOf(p); return !(g && isArchived(g) && g.archived_at === p.archived_at); });
-const inArchive = (t) => isArchived(getProject(t.project_id));
+const inArchive = (t) => !!t.archived_at || isArchived(getProject(t.project_id)); // a tarefa pode ser arquivada sozinha
 const activeTasks = () => realTasks().filter((t) => !inArchive(t));
+// Contagem por projeto numa passada só (a barra lateral e os cartões pedem isso várias vezes por desenho).
+let _pc = null;
+function projCounts(id) {
+  if (!_pc) {
+    _pc = new Map();
+    S.tasks.forEach((t) => { if (t.recurrence || t.archived_at) return; const c = _pc.get(t.project_id) || { total: 0, done: 0 }; c.total++; if (t.status === 'done') c.done++; _pc.set(t.project_id, c); });
+    Promise.resolve().then(() => { _pc = null; }); // vale só para o desenho em curso
+  }
+  return _pc.get(id) || { total: 0, done: 0 };
+}
+// Recursos da migracao-v14.sql: sem ela o app segue funcionando, só sem essas partes.
+const has14 = () => Store.mode === 'local' || Store.has('prefs');
+const need14 = () => { if (has14()) return true; toast('Para usar isto, rode o migracao-v14.sql no Supabase.', 'error'); return false; };
 const canMove = (t) => liveProjects().some((p) => p.id !== t.project_id);
 const clStats = (t) => ({ done: t.checklist.filter((c) => c.done).length, total: t.checklist.length });
 
@@ -191,7 +206,7 @@ const clStats = (t) => ({ done: t.checklist.filter((c) => c.done).length, total:
 async function persist(table, row) {
   try { await Store.save(table, row); } catch (e) {
     console.error(e);
-    toast('Não salvou. Confira a conexão e tente de novo.', 'error');
+    toast(Store.mode === 'local' ? 'Sem espaço neste navegador. Exporte um backup e apague imagens antigas.' : 'Não salvou. Confira a conexão e tente de novo.', 'error');
   }
 }
 async function createRow(table, row) {
@@ -220,7 +235,8 @@ function syncStatus(st) {
   const show = (text, cls) => { clearTimeout(syncHideT); syncEl.textContent = text; syncEl.className = `toast sync ${cls || ''}`; syncEl.hidden = false; };
   if (st.pending && st.offline) {
     syncWasOff = true;
-    show(`Sem conexão · ${plural(st.pending, 'alteração guardada', 'alterações guardadas')} neste aparelho`, 'off');
+    if (st.safe === false) show(`Sem conexão e sem espaço · ${plural(st.pending, 'alteração ainda não guardada', 'alterações ainda não guardadas')}. Não feche o app.`, 'off');
+    else show(`Sem conexão · ${plural(st.pending, 'alteração guardada', 'alterações guardadas')} neste aparelho`, 'off');
   } else if (st.pending) {
     if (syncWasOff) show('Enviando alterações…');
     else if (syncEl.hidden) syncShowT = setTimeout(() => show('Salvando…'), 1500);
@@ -245,6 +261,9 @@ function normalize(data) {
   S.finMeal = (data.finance_meal || []).map((r) => ({ ...r, amount: Number(r.amount) || 0 }));
   S.refs = data.ref_nodes || [];
   S.refEdges = data.ref_edges || [];
+  S.pomo = data.pomo_log || [];
+  S.templates = data.project_templates || [];
+  S.prefs = data.prefs || [];
   S.tasks = (data.tasks || []).map((t) => ({
     labels: [], checklist: [], time_spent: 0, timer_started_at: null, recurrence: null, recur_next: null, recur_source: null,
     ...t,
@@ -258,8 +277,10 @@ async function loadData() {
     normalize(data);
     if (data._stale && !S.stale) toast('Sem conexão. Mostrando a última cópia salva neste aparelho.');
     S.stale = !!data._stale;
+    histDone.clear();
     lastSync = S.stale ? 0 : Date.now();
     S.loadError = false;
+    if (!S.stale && (Store.mode === 'local' || S.user)) { prefsPull(); pomoMigrate(); }
   } catch (e) {
     console.error(e);
     if (lastSync) toast('Não foi possível atualizar seus dados.', 'error');
@@ -276,6 +297,20 @@ async function retryLoad() {
   if (!S.loadError) runRecurrences();
   render();
   openPending();
+}
+
+// Histórico antigo: busca no servidor só quando a tarefa ou a Atividade do projeto é aberta.
+const histDone = new Set();
+async function loadHistory(col, id) {
+  if (Store.mode !== 'cloud' || S.stale || histDone.has(id) || S.activity.length < 500) return false;
+  histDone.add(id);
+  try {
+    const have = new Set(S.activity.map((a) => a.id)), rows = (await Store.history(col, id)).filter((a) => !have.has(a.id));
+    if (!rows.length) return false;
+    S.activity.push(...rows);
+    S.activity.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return true;
+  } catch (e) { histDone.delete(id); return false; }
 }
 
 /* ---------- desfazer ---------- */
@@ -457,12 +492,14 @@ function createTask(projectId, title, extra) {
   return t;
 }
 function updateTask(t, patch) {
+  if (patch.due_date === null && t.due_time) patch = { ...patch, due_time: null }; // sem dia, o horário não faz sentido
   Object.assign(t, patch, { updated_at: nowISO() });
   persist('tasks', t);
 }
 function setStatus(t, status) {
   if (t.status === status) return;
   if (status !== 'doing' && t.timer_started_at) stopTimer(t, true);
+  if (status === 'done') dayWin(inToday(t)); // por qualquer caminho: lista, painel, quadro, revisão, lote
   updateTask(t, { status, completed_at: status === 'done' ? nowISO() : null });
   logActivity(status, taskMsg(t), t.project_id, t.id);
 }
@@ -475,6 +512,13 @@ function setDoneDate(t, iso) {
     persist('activity', a);
     S.activity.sort((x, y) => y.created_at.localeCompare(x.created_at));
   }
+}
+// Arquivar tira a tarefa das telas sem apagar nem contar como concluída.
+function archiveTask(t, on) {
+  if (!need14()) return false;
+  if (on && t.timer_started_at) stopTimer(t, true);
+  updateTask(t, { archived_at: on ? nowISO() : null });
+  return true;
 }
 function deleteTask(t) {
   S.tasks = S.tasks.filter((x) => x.id !== t.id);
@@ -499,12 +543,12 @@ function moveTask(id, status, beforeId) {
   }
   setStatus(t, status);
   updateTask(t, { position: pos });
-  render();
+  refresh();
 }
 
 // Muda a tarefa de projeto: número novo no destino, sem marco; o histórico dela vai junto.
 let moveQueue = Promise.resolve(); // grava na ordem, mesmo se "Desfazer" vier antes de a rede responder
-function moveToProject(t, projectId) {
+function moveToProject(t, projectId, quiet) {
   const to = getProject(projectId);
   if (!to || to.id === t.project_id) return;
   const prev = { project_id: t.project_id, number: t.number, milestone_id: t.milestone_id, position: t.position };
@@ -520,6 +564,10 @@ function moveToProject(t, projectId) {
       .catch((e) => { console.error(e); toast('Não salvou o histórico. Confira a conexão.', 'error'); });
   };
   place({ project_id: to.id, number: t.recurrence ? t.number : to.task_counter, milestone_id: null, position: Date.now() }, t.recurrence ? null : persist('projects', to));
+  if (quiet) {
+    logActivity('moved', `${t.title} para ${to.name}`, to.id, t.id);
+    return () => { if (getTask(t.id) === t && t.project_id === to.id && getProject(prev.project_id)) place(prev); };
+  }
   undoable(`Movida para ${to.name.length > 22 ? `${to.name.slice(0, 21).trim()}…` : to.name}`, () => {
     if (getTask(t.id) !== t || t.project_id !== to.id || !getProject(prev.project_id)) return;
     place({ ...prev, milestone_id: S.milestones.some((m) => m.id === prev.milestone_id) ? prev.milestone_id : null });

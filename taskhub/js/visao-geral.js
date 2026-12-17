@@ -74,7 +74,7 @@ function hbStop(cancel) {
   }
   if (cancel && d.type === 'x') hbSetSpan(d.el, d.startSpan);
   if (cancel && d.type === 'y') hbSetH(d.el, d.startH);
-  hbSave(); hbButtons();
+  hbSave(); hbButtons(); fitLists();
   if (d.type === 'move') announce(`${hbName(d.el)}, posição ${hbEls().indexOf(d.el) + 1} de ${hbEls().length}`);
 }
 function hbOnUp() { hbStop(false); }
@@ -263,7 +263,7 @@ document.addEventListener('keydown', (e) => {
 let sw = null, lastSwipe = 0;
 document.addEventListener('touchstart', (e) => {
   const row = e.target.closest && e.target.closest('.task[data-card]');
-  if (!row || e.touches.length !== 1 || e.target.closest('button:not(.t-link), input, select, a')) { sw = null; return; }
+  if (!row || S.sel || e.touches.length !== 1 || e.target.closest('button:not(.t-link), input, select, a')) { sw = null; return; }
   sw = { row, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: false };
 }, { passive: true });
 document.addEventListener('touchmove', (e) => {
@@ -336,8 +336,24 @@ function endDown(commit) {
 document.addEventListener('touchend', () => endDown(true));
 document.addEventListener('touchcancel', () => endDown(false));
 
+/* ---------- virada do dia: a aba aberta à meia-noite passa a mostrar o dia novo ---------- */
+let curDay = ymd(new Date()), turning = false;
+async function dayTurn() {
+  if (turning || document.hidden || overlay.firstElementChild || dragId || S.homeEdit || S.loading || S.loadError || pendingUndo.size) return; // tenta de novo no próximo segundo
+  turning = true;
+  try {
+    curDay = ymd(new Date());
+    if (Store.mode === 'cloud' && S.user && navigator.onLine && !Store.pending()) await loadData(); // confere o servidor antes de gerar recorrências
+    runRecurrences();
+    render();
+  } finally { turning = false; }
+}
+
 /* ---------- relógio (1 vez por segundo) ---------- */
+let forgotAt = 0;
 function tick() {
+  if (new Date().getDate() !== Number(curDay.slice(8))) dayTurn();
+  if (Date.now() > forgotAt) { forgotAt = Date.now() + 60000; checkForgotten(); }
   if (PM.running && Date.now() >= PM.endsAt) { pomoComplete(); return; }
   if (document.hidden || (!PM.running && !S.tasks.some((t) => t.timer_started_at))) return;
   document.querySelectorAll('[data-elapsed]').forEach((el) => {

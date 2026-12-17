@@ -294,7 +294,8 @@ function finApply(es) {
     return F.status === 'all' || (F.status === 'pending' ? st !== 'paid' : st === F.status);
   });
   const by = { due: (a, b) => (a.overdue ? 0 : 1) - (b.overdue ? 0 : 1) || finDueYMD(a, S.finMonth).localeCompare(finDueYMD(b, S.finMonth)), name: (a, b) => a.it.name.localeCompare(b.it.name), amount: (a, b) => b.amount - a.amount };
-  return r.sort((a, b) => (by[F.sort] || by.due)(a, b) || a.it.name.localeCompare(b.it.name));
+  // O que já foi pago vai para o fim, para o que falta ficar à vista.
+  return r.sort((a, b) => (a.paid ? 1 : 0) - (b.paid ? 1 : 0) || (by[F.sort] || by.due)(a, b) || a.it.name.localeCompare(b.it.name));
 }
 const finFiltered = () => S.finF.q.trim() || S.finF.type !== 'all' || S.finF.status !== 'all';
 const lateOpen = new Set();
@@ -302,8 +303,9 @@ const lateOpen = new Set();
 function finRows(list) {
   const count = {};
   list.forEach((e) => { if (e.overdue) count[e.it.id] = (count[e.it.id] || 0) + 1; });
-  const done = new Set();
-  return list.map((e) => {
+  const done = new Set(), cut = list.findIndex((e) => e.paid), nPaid = list.filter((e) => e.paid).length;
+  return list.map((e, i) => (i === cut && cut > 0 ? `<div class="fin-cut">Pagas e recebidas <span>${nPaid}</span></div>` : '') + one(e)).join('');
+  function one(e) {
     const id = e.it.id;
     if (!e.overdue || count[id] < 2) return finRow(e);
     if (done.has(id)) return '';
@@ -311,7 +313,7 @@ function finRows(list) {
     const mine = list.filter((x) => x.overdue && x.it.id === id), open = lateOpen.has(id);
     return `<div class="fin-group"><button type="button" class="fin-row fin-group-head" data-action="late-fold" data-value="${id}" aria-expanded="${open}"><span class="chev ${open ? 'open' : ''}">${icon('chev', 15)}</span><span class="fin-txt"><b>${esc(e.it.name)}</b><small class="late">${mine.length} meses atrasados</small></span><span class="fin-amt">${money(mine.reduce((n, x) => n + x.amount, 0))}</span></button>
         ${open ? `<div class="fin-group-body">${mine.map(finRow).join('')}</div>` : ''}</div>`;
-  }).join('');
+  }
 }
 function finListHtml(es) {
   const r = finApply(es);
@@ -431,17 +433,19 @@ function financeView() {
   } else if (tab === 'month') {
     const fc = finForecast(m, saldo), curKey = monthKey(new Date());
     body = `<div class="fin-sum" role="list">
-        ${finCard('hero', 'A pagar no mês', money(toPay), `${pct}% pago de ${money(T.out)}${late > 0 ? `<em class="fin-late">+ ${money(late)} atrasado</em>` : ''}`)}
+        ${finCard('hero', 'A pagar no mês', money(toPay), `de ${money(T.out)} no mês${late > 0 ? `<em class="fin-late">+ ${money(late)} atrasado</em>` : ''}`)}
         ${finCard('', 'A receber', money(toGet), `de ${money(T.inn)} no mês`)}
         ${finCard('', 'Saldo em contas', money(saldo), plural(accts.length, 'conta', 'contas'))}
         ${finCard('', 'Guardado', money(saved), savs.length ? plural(savs.length, 'reserva', 'reservas') : 'Nada cadastrado')}
         ${meals.length ? finCard('', 'VR/VA', money(mealTotal), `gasto no mês: ${money(finMealSpent(m))}`) : ''}
-        ${finCard('', 'Previsto no fim do mês', fc === null ? '—' : money(fc), fc === null ? 'só do mês atual em diante' : m === curKey ? 'saldo + a receber − a pagar' : `acumulado desde ${monthLabel(curKey).split(' de ')[0]}`)}
+        ${finCard('wide', 'Previsto no fim do mês', fc === null ? '—' : money(fc), fc === null ? 'só do mês atual em diante' : m === curKey ? 'saldo + a receber − a pagar' : `acumulado desde ${monthLabel(curKey).split(' de ')[0]}`)}
       </div>
       <div class="fin-gauges">
-        <section class="card fin-gauge-card"><h2>${icon('check', 16)}Pago no mês</h2>${finGauge(pct, `${money(T.paidOut)} de ${money(T.out)}`)}</section>
-        <section class="card"><h2>${icon('wallet', 16)}Gastos do mês <small>${money(T.out)}</small></h2>${finChartMonth(T)}</section>
-        <section class="card fin-open"><h2>${icon('calendar', 16)}Próximos meses<button type="button" class="icon-btn sm fin-arrow" data-action="fin-tab" data-value="plan" aria-label="Abrir planejamento mês a mês" title="Planejamento mês a mês">${icon('expand', 15)}</button></h2>${finChartYear()}<button type="button" class="fin-open-hit" data-action="fin-tab" data-value="plan" tabindex="-1" aria-hidden="true"></button></section>
+        <section class="card fin-open fin-main-chart"><h2>${icon('calendar', 16)}Próximos meses<button type="button" class="icon-btn sm fin-arrow" data-action="fin-tab" data-value="plan" aria-label="Abrir planejamento mês a mês" title="Planejamento mês a mês">${icon('expand', 15)}</button></h2>${finChartYear()}<button type="button" class="fin-open-hit" data-action="fin-tab" data-value="plan" tabindex="-1" aria-hidden="true"></button></section>
+        <div class="fin-side">
+          <section class="card fin-gauge-card"><h2>Pago no mês</h2>${finGauge(pct, `${money(T.paidOut)} de ${money(T.out)}`)}</section>
+          <section class="card fin-types"><h2>Gastos por tipo</h2>${finChartMonth(T)}</section>
+        </div>
       </div>
       <div class="section-title"><span>Contas do mês</span><button type="button" class="btn primary sm" data-action="fin-new-sheet">${icon('plus', 16)}Adicionar</button></div>
       ${finToolbar()}<div id="fin-list-box">${finListHtml(es)}</div>`;
@@ -469,39 +473,6 @@ function financeView() {
   return `<div class="page-head"><div><h1>Finanças</h1><p class="sub">Contas, cartões, dívidas e o que você tem a receber.</p></div><div class="fin-head-tools">${tab === 'month' || tab === 'cards' || tab === 'plan' ? finMonthNav() : ''}${finEye()}</div></div>
       ${finTabs()}${body}`;
 }
-// Planejamento: tabela mês a mês com entradas, contas, cartões, dívidas e saldo
-function finPlanner() {
-  const months = Array.from({ length: 12 }, (_, i) => addMonths(S.finMonth, i));
-  const cols = months.map((m) => { const es = finEntries(m).filter((e) => !e.overdue); return { m, es, T: finTotals(es) }; });
-  const items = [], seen = new Set();
-  cols.forEach((c) => c.es.forEach((e) => { if (!seen.has(e.it.id)) { seen.add(e.it.id); items.push(e.it); } }));
-  const val = (c, id) => c.es.filter((e) => e.it.id === id).reduce((n, e) => n + e.amount + (e.carry || 0), 0);
-  const cell = (v, cls = '') => `<td class="${cls}${v ? '' : ' zero'}">${v ? money(v) : '—'}</td>`;
-  const group = (kinds, title) => {
-    const list = items.filter((it) => kinds.includes(it.kind)).sort((a, b) => (a.due_day || 0) - (b.due_day || 0));
-    if (!list.length) return '';
-    return `<tr class="pl-group"><th scope="rowgroup" colspan="${cols.length + 1}">${title}</th></tr>${list.map((it) => `<tr><th scope="row"><span class="fin-ico" style="--c:${FIN[it.kind].col}">${icon(FIN[it.kind].ico, 13)}</span>${esc(it.name)}</th>${cols.map((c) => cell(val(c, it.id))).join('')}</tr>`).join('')}`;
-  };
-  let acc = S.finItems.filter((i) => i.kind === 'account').reduce((n, i) => n + (Number(i.amount) || 0), 0);
-  const accRow = cols.map((c) => { acc += c.T.inn - c.T.out; return acc; });
-  return `<div class="pl-head"><button type="button" class="btn sm" data-action="fin-tab" data-value="month">${icon('chevL', 15)}Voltar ao mês</button><p class="sub">12 meses a partir de ${esc(monthLabel(S.finMonth))}. Toque em um mês para abri-lo.</p></div>
-      <div class="pl-wrap" tabindex="0" role="region" aria-label="Planejamento mês a mês"><table class="pl">
-        <thead><tr><th scope="col">Item</th>${cols.map((c) => `<th scope="col"><button type="button" class="pl-m" data-action="fin-open-plan" data-month="${c.m}">${esc(monthLabel(c.m, true))}</button></th>`).join('')}</tr></thead>
-        <tbody>
-          ${group(['receivable'], 'Entradas')}
-          ${group(['bill'], 'Contas')}
-          ${group(['card'], 'Cartões')}
-          ${group(['debt'], 'Dívidas')}
-        </tbody>
-        <tfoot>
-          <tr><th scope="row">Entradas</th>${cols.map((c) => cell(c.T.inn, 'in')).join('')}</tr>
-          <tr><th scope="row">Saídas</th>${cols.map((c) => cell(c.T.out)).join('')}</tr>
-          <tr class="pl-res"><th scope="row">Resultado do mês</th>${cols.map((c) => { const v = c.T.inn - c.T.out; return `<td class="${v < 0 ? 'neg' : 'pos'}">${money(v)}</td>`; }).join('')}</tr>
-          <tr class="pl-acc"><th scope="row">Saldo previsto</th>${accRow.map((v) => `<td class="${v < 0 ? 'neg' : ''}">${money(v)}</td>`).join('')}</tr>
-        </tfoot>
-      </table></div>`;
-}
-
 /* ---------- detalhe de cartão / a receber (rota #/financas/item/:id) ---------- */
 function finBack(it) {
   return `<div class="fin-bar-top"><a class="fin-back" href="#/financas">${icon('chevL', 16)}Finanças</a><span class="fin-head-tools">${finEye()}<button type="button" class="btn sm" data-action="fin-edit" data-id="${it.id}">${icon('edit', 15)}Editar cadastro</button></span></div>`;

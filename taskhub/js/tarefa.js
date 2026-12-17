@@ -58,7 +58,7 @@ function gcalUrl(t) {
   const f = (x) => ymd(x).replace(/-/g, '');
   const p = getProject(t.project_id);
   const details = [t.description, p ? `Projeto: ${p.name}` : ''].filter(Boolean).join('\n\n').slice(0, 1200);
-  const q = new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates: `${f(d)}/${f(addDays(d, 1))}`, details });
+  const q = new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates: t.due_time ? `${f(d)}T${t.due_time.replace(':', '')}00/${f(t.due_time >= '23' ? addDays(d, 1) : d)}T${String((+t.due_time.slice(0, 2) + 1) % 24).padStart(2, '0')}${t.due_time.slice(3, 5)}00` : `${f(d)}/${f(addDays(d, 1))}`, details });
   if (t.recurrence) q.set('recur', rrule(t.recurrence));
   return 'https://calendar.google.com/calendar/render?' + q.toString();
 }
@@ -66,7 +66,7 @@ const SEC = { details: true, checklist: true, links: false, refs: false, history
 function drawerHTML(t) {
   const p = getProject(t.project_id);
   const tpl = !!t.recurrence;
-  const arch = isArchived(p);
+  const arch = inArchive(t), own = !!t.archived_at && !isArchived(p);
   const hist = S.activity.filter((a) => a.task_id === t.id);
   const cl = clStats(t);
   const run = !!t.timer_started_at;
@@ -80,11 +80,7 @@ function drawerHTML(t) {
           ${t.recur_next && !t.recurrence.paused ? `<button type="button" class="btn gcal" style="margin:8px 0 0" data-action="add-gcal">${icon('calendar', 15)}Adicionar ao Google Agenda (repetindo)</button>` : ''}</div>` : ''}
       ${!tpl && t.status === 'done' ? `<div class="field"><label for="d-done">Concluída em</label>
         <div style="display:flex;gap:8px"><input class="input" type="date" id="d-done" data-task="${t.id}" value="${ymd(new Date(t.completed_at || Date.now()))}" max="${ymd(new Date())}">
-        <button type="button" class="btn" data-action="done-yesterday">Ontem</button></div></div>` : ''}
-      ${!tpl && ms.length ? `<div class="field"><label for="d-ms">Marco</label><select class="select" id="d-ms"><option value="">Nenhum</option>${ms.map((m) => `<option value="${m.id}" ${t.milestone_id === m.id ? 'selected' : ''}>${esc(m.title)}</option>`).join('')}</select></div>` : ''}
-      <div class="field"><span class="lbl">Etiquetas</span>
-        <div class="chips chips-box">${t.labels.map((l) => `<span class="label">${esc(l)}<button type="button" data-action="remove-label" data-value="${esc(l)}" aria-label="Remover ${esc(l)}">${icon('x', 12)}</button></span>`).join('')}
-        <input id="d-label" placeholder="${t.labels.length ? '' : 'Digite e pressione Enter'}" aria-label="Nova etiqueta"></div></div>`;
+        <button type="button" class="btn" data-action="done-yesterday">Ontem</button></div></div>` : ''}`.trim();
   const checklist = `${cl.total ? `<div class="cl-progress ${cl.done === cl.total ? 'full' : ''}"><i style="width:${Math.round((cl.done / cl.total) * 100)}%"></i></div>` : ''}
       <div class="cl">${t.checklist.map((c) => `<div class="cl-item ${c.done ? 'done' : ''}" data-clid="${c.id}">${t.checklist.length > 1 ? `<button type="button" class="cl-grip" data-cl-grip aria-label="Mover etapa: ${esc(c.text)} (setas para cima e para baixo)" title="Arraste para mover">${icon('grip', 16)}</button>` : ''}<button type="button" class="check sm" data-action="cl-toggle" data-value="${c.id}" aria-label="${c.done ? 'Desmarcar' : 'Marcar'} etapa">${icon('check', 11)}</button><span>${esc(c.text)}</span><button type="button" class="icon-btn sm" data-action="cl-remove" data-value="${c.id}" aria-label="Remover etapa">${icon('x', 14)}</button></div>`).join('')}</div>
       <input class="input cl-add" id="d-check" placeholder="Adicionar etapa e Enter" aria-label="Nova etapa">`;
@@ -92,12 +88,13 @@ function drawerHTML(t) {
       <div class="link-add"><input class="input" id="d-link-title" placeholder="Título (opcional)" aria-label="Título do link"><input class="input" id="d-link-url" placeholder="Cole o link e Enter" aria-label="Endereço do link"></div>`;
   return `<aside class="drawer" role="dialog" aria-label="${tpl ? 'Tarefa recorrente' : 'Tarefa'}">
       <div class="drawer-head"><span>${pmark(p)}${esc(p.name)} · ${tpl ? 'Recorrente' : 'Tarefa'}${arch ? ' · Arquivada' : ''}</span>
-        <span><span class="d-menu-wrap"><button type="button" class="icon-btn" data-action="d-menu" aria-label="Mais ações" aria-expanded="false" aria-controls="d-menu">${icon('more', 20)}</button>
+        <span><button type="button" class="icon-btn d-step" data-action="d-step" data-value="-1" aria-label="Tarefa anterior" title="Tarefa anterior (seta para cima)">${icon('up', 18)}</button><button type="button" class="icon-btn d-step" data-action="d-step" data-value="1" aria-label="Próxima tarefa" title="Próxima tarefa (seta para baixo)">${icon('down', 18)}</button><span class="d-menu-wrap"><button type="button" class="icon-btn" data-action="d-menu" aria-label="Mais ações" aria-expanded="false" aria-controls="d-menu">${icon('more', 20)}</button>
           <div class="d-menu" id="d-menu" hidden>
             <div data-pane="main">
               ${!tpl && !arch ? `<button type="button" class="nav-item" data-action="dup-task">${icon('copy', 17)}<span class="grow">Duplicar tarefa</span></button>
               <button type="button" class="nav-item" data-action="to-recurring">${icon('repeat', 17)}<span class="grow">Tornar recorrente</span></button>` : ''}
               ${canMove(t) ? `<button type="button" class="nav-item" data-action="d-menu-pane" data-value="move">${icon('folder', 17)}<span class="grow">Mover para outro projeto</span>${icon('chev', 15)}</button>` : ''}
+              ${!tpl && !arch && has14() ? `<button type="button" class="nav-item" data-action="task-archive" data-id="${t.id}">${icon('archive', 17)}<span class="grow">Arquivar tarefa</span></button>` : ''}
               <button type="button" class="nav-item danger" data-action="delete-task">${icon('trash', 17)}<span class="grow">${tpl ? 'Excluir recorrência' : 'Excluir tarefa'}</span></button>
             </div>
             <div data-pane="move" hidden>
@@ -107,32 +104,41 @@ function drawerHTML(t) {
             </div>
           </div></span><button type="button" class="icon-btn" data-action="close-overlay" aria-label="Fechar">${icon('x', 18)}</button></span></div>
       <div class="drawer-body">
-        ${arch ? `<div class="arch-note">${icon('archive', 16)}<span>Este projeto está arquivado.</span><button type="button" class="btn" data-action="restore-project" data-id="${p.id}">Restaurar</button></div>` : ''}
+        ${arch ? `<div class="arch-note">${icon('archive', 16)}<span>${own ? 'Esta tarefa está arquivada.' : 'Este projeto está arquivado.'}</span><button type="button" class="btn" data-action="${own ? 'task-restore' : 'restore-project'}" data-id="${own ? t.id : p.id}">Restaurar</button></div>` : ''}
         <input class="title-input" id="d-title" value="${esc(t.title)}" aria-label="Título">
         ${t.recur_source ? `<div class="note">${icon('repeat', 14)}Gerada automaticamente por uma tarefa recorrente</div>` : ''}
-        <textarea class="textarea desc" id="d-desc" placeholder="Adicionar descrição" aria-label="Descrição">${esc(t.description)}</textarea>
+        ${descHTML(t)}
         ${(() => {
           const due = !tpl && dueInfo(t);
           const chip = (k, ic, txt, cls = '') => `<button type="button" class="prop ${cls} ${DPOP === k ? 'on' : ''}" data-action="d-pop" data-value="${k}" aria-expanded="${DPOP === k}" aria-haspopup="true">${ic}${txt}</button>`;
           const pop = DPOP === 'status' && !tpl ? `<div class="dpop" role="menu">${Object.keys(STATUS).map((k) => `<button type="button" role="menuitemradio" aria-checked="${t.status === k}" class="${t.status === k ? 'on' : ''}" data-action="set-status" data-value="${k}"><i class="st-dot st-${k}"></i>${STATUS[k]}</button>`).join('')}</div>`
             : DPOP === 'prio' ? `<div class="dpop" role="menu">${[5, 4, 3, 2, 1].map((n) => `<button type="button" role="menuitemradio" aria-checked="${t.priority === n}" class="${t.priority === n ? 'on' : ''}" data-action="set-priority" data-value="${n}"><i class="pdot p${n}"></i>${n} · ${PRIO[n]}</button>`).join('')}</div>`
-            : DPOP === 'due' && !tpl ? `<div class="dpop wide"><input class="input" type="date" id="d-due" value="${esc(t.due_date || '')}" aria-label="Prazo">${quickDue(t.due_date)}${t.due_date ? `<button type="button" class="btn gcal" data-action="add-gcal">${icon('calendar', 15)}Adicionar ao Google Agenda</button>` : ''}</div>` : '';
-          return `<div class="props" role="group" aria-label="Propriedades">
+            : DPOP === 'labels' ? `<div class="dpop wide">${t.labels.length ? `<div class="chips">${t.labels.map((l) => `<span class="label">#${esc(l)}<button type="button" data-action="remove-label" data-value="${esc(l)}" aria-label="Remover ${esc(l)}">${icon('x', 12)}</button></span>`).join('')}</div>` : ''}
+                <input class="input" id="d-label" placeholder="Nova etiqueta e Enter" aria-label="Nova etiqueta" autocomplete="off" maxlength="24">
+                ${(() => { const s = labelIdeas(t); return s.length ? `<div class="lb-ideas" role="group" aria-label="Etiquetas usadas">${s.map((l) => `<button type="button" data-action="add-label" data-value="${esc(l)}">#${esc(l)}</button>`).join('')}</div>` : ''; })()}</div>`
+            : DPOP === 'ms' && !tpl ? `<div class="dpop" role="menu">${[{ id: '', title: 'Nenhum' }, ...ms].map((m) => `<button type="button" role="menuitemradio" aria-checked="${(t.milestone_id || '') === m.id}" class="${(t.milestone_id || '') === m.id ? 'on' : ''}" data-action="set-ms" data-value="${m.id}">${esc(m.title)}${m.due_date ? `<small>${shortDate(m.due_date)}</small>` : ''}</button>`).join('')}</div>`
+            : DPOP === 'due' && !tpl ? `<div class="dpop wide"><input class="input" type="date" id="d-due" value="${esc(t.due_date || '')}" aria-label="Prazo">${quickDue(t.due_date)}${has14() && t.due_date ? `<label class="due-time">Horário<input class="input" type="time" id="d-time" value="${esc(t.due_time || '')}"></label>` : ''}${t.due_date ? `<button type="button" class="btn gcal" data-action="add-gcal">${icon('calendar', 15)}Adicionar ao Google Agenda</button>` : ''}</div>` : '';
+ return `<div class="props" role="group" aria-label="Propriedades">
             ${!tpl ? chip('status', `<i class="st-dot st-${t.status}"></i>`, STATUS[t.status]) : ''}
             ${chip('prio', `<i class="pdot p${t.priority}"></i>`, `P${t.priority} · ${PRIO[t.priority]}`)}
             ${!tpl ? chip('due', icon('calendar', 14), due ? due.label : 'Sem prazo', due && due.overdue ? 'late' : '') : ''}
+            ${chip('labels', '<span class="hash" aria-hidden="true">#</span>', t.labels.length ? `${esc(t.labels[0])}${t.labels.length > 1 ? ` +${t.labels.length - 1}` : ''}` : 'Etiqueta', t.labels.length ? '' : 'none')}
+            ${!tpl && ms.length ? (() => { const m = ms.find((x) => x.id === t.milestone_id); return chip('ms', icon('flag', 14), m ? esc(m.title.length > 24 ? m.title.slice(0, 23) + '…' : m.title) : 'Marco', m ? '' : 'none'); })() : ''}
           </div>${pop}`;
         })()}
         ${!tpl ? `<div class="timer-box ${run ? 'run' : ''}">
-            <div class="big"><span data-elapsed="${t.id}">${fmtDur(elapsed(t))}</span><small>tempo registrado${elapsed(t) >= 1 ? ' · <button type="button" class="link-btn" data-action="reset-time">zerar</button>' : ''}</small></div>
+            <div class="big"><span data-elapsed="${t.id}">${fmtDur(elapsed(t))}</span><small>tempo registrado${run ? '' : ` · <button type="button" class="link-btn" data-action="time-edit" aria-expanded="${!!S.timeEdit}">${S.timeEdit ? 'cancelar' : 'corrigir'}</button>`}</small></div>
             ${playBtn(t, 'lg') || ''}
+            ${S.timeEdit && !run ? `<div class="time-fix">${hmFields(t.time_spent || 0, 'tf')}<button type="button" class="btn primary sm" data-action="time-save">Salvar</button>${t.time_spent ? '<button type="button" class="btn ghost sm" data-action="reset-time">Zerar</button>' : ''}</div>` : ''}
           </div>` : ''}
-        ${sec('details', 'Detalhes', '', details)}
+        ${details ? sec('details', tpl ? 'Repetição' : 'Conclusão', '', details) : ''}
         ${sec('checklist', 'Checklist', cl.total ? `${cl.done}/${cl.total}` : '', checklist)}
         ${sec('links', 'Links', t.links.length || '', links)}
         ${sec('refs', 'Referências', taskRefs(t).filter(getRef).length || '', refDrawerHTML(t))}
         ${sec('history', 'Histórico', hist.length || '', timeline(hist))}
-      </div></aside>`;
+      </div>
+      ${tpl || arch ? '' : `<div class="drawer-foot"><button type="button" class="btn ${t.status === 'done' ? '' : 'primary'} big" data-action="d-done">${icon(t.status === 'done' ? 'reset' : 'check', 16)}${t.status === 'done' ? 'Reabrir' : 'Concluir'}</button>
+        ${t.status === 'done' ? '' : `<button type="button" class="btn big" data-action="d-focus">${icon(PM.running && PM.taskId === t.id ? 'pause' : 'timer', 16)}${PM.running && PM.taskId === t.id ? `Pausar foco` : `Focar ${PM.cfg.focus} min`}</button>`}</div>`}</aside>`;
 }
 function setDrawerMenu(open, focus) {
   const m = overlay.querySelector('#d-menu');
@@ -146,11 +152,79 @@ document.addEventListener('focusout', (e) => {
   const w = e.target.closest && e.target.closest('.d-menu-wrap');
   if (w && e.relatedTarget && !w.contains(e.relatedTarget)) setDrawerMenu(false);
 });
+// Descrição: em repouso é texto com links clicáveis; ao tocar, vira campo que cresce com o conteúdo.
+const linkify = (s) => esc(s).replace(/\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u.replace(/^https?:\/\/(www\.)?/, '').replace(/^(.{44}).+$/, '$1…')}</a>`);
+const descHTML = (t) => (S.descEdit || !String(t.description || '').trim()
+  ? `<textarea class="textarea desc" id="d-desc" rows="1" placeholder="Adicionar descrição" aria-label="Descrição">${esc(t.description)}</textarea>`
+  : `<div class="desc-view" data-action="desc-edit" tabindex="0" role="button" aria-label="Editar descrição">${linkify(t.description)}</div>`);
+function growDesc() {
+  const el = document.getElementById('d-desc');
+  if (!el || (window.CSS && CSS.supports('field-sizing', 'content'))) return;
+  el.style.height = 'auto';
+  el.style.height = el.scrollHeight + 2 + 'px';
+}
+function editDesc() {
+  const t = getTask(drawerId), v = overlay.querySelector('.desc-view');
+  if (!t || !v) return;
+  S.descEdit = true;
+  v.outerHTML = descHTML(t);
+  const el = document.getElementById('d-desc');
+  growDesc(); el.focus(); el.setSelectionRange(el.value.length, el.value.length);
+}
+document.addEventListener('focusout', (e) => {
+  if (e.target.id !== 'd-desc') return;
+  const el = e.target;
+  setTimeout(() => { // espera o clique que tirou o foco terminar
+    const t = getTask(drawerId);
+    S.descEdit = false;
+    if (!t || !el.isConnected || document.activeElement === el) return;
+    flushDesc();
+    if (String(t.description || '').trim()) el.outerHTML = descHTML(t);
+  }, 120);
+});
+// Etiquetas já usadas: primeiro as do projeto, depois as mais comuns.
+function labelIdeas(t) {
+  const n = new Map();
+  S.tasks.forEach((x) => x.labels.forEach((l) => { if (!t.labels.includes(l)) n.set(l, (n.get(l) || 0) + (x.project_id === t.project_id ? 100 : 1)); }));
+  return [...n].sort((a, b) => b[1] - a[1]).slice(0, 8).map((x) => x[0]);
+}
+
+/* painel ao lado (tela larga): a lista continua à vista e clicável */
+const sideOK = () => !!(window.matchMedia && matchMedia('(min-width: 1181px)').matches);
+const sideOpen = () => !!overlay.querySelector('.overlay.side');
+const modalOpen = () => !!overlay.firstElementChild && !sideOpen();
+const typingNow = () => { const a = document.activeElement; return !!(a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };
+function markOpen() {
+  document.querySelectorAll('.is-open').forEach((n) => n.classList.remove('is-open'));
+  if (drawerId && sideOpen()) app.querySelectorAll(`.task[data-id="${drawerId}"], .card-t[data-id="${drawerId}"], .dl-item[data-id="${drawerId}"], .cal-it[data-id="${drawerId}"]`).forEach((n) => n.classList.add('is-open'));
+}
+// Sequência visível na tela: é ela que as setas percorrem.
+const openable = () => [...new Set([...app.querySelectorAll('.view .task[data-id], .view .card-t[data-id], .view .dl-item[data-id], .view .dcard[data-id], .view .cal-it[data-kind="task"]')].filter((n) => n.getClientRects().length).map((n) => n.dataset.id))];
+function stepTask(dir) {
+  const ids = openable(), i = ids.indexOf(drawerId), id = i < 0 ? ids[0] : ids[i + dir];
+  if (!id || id === drawerId) return;
+  openDrawer(id);
+  const row = app.querySelector('.is-open');
+  if (row) row.scrollIntoView({ block: 'nearest', behavior: motionOff() ? 'auto' : 'smooth' });
+  announce(getTask(id).title);
+}
 function openDrawer(id) {
   const t = getTask(id);
   if (!t) return;
-  drawerId = id; DPOP = null;
-  blurIn(overlay); overlay.innerHTML = `<div class="overlay" data-action="close-overlay-bg">${drawerHTML(t)}</div>`;
+  drawerId = id; DPOP = null; S.timeEdit = false;
+  S.descEdit = false;
+  const side = sideOK(), again = side && sideOpen();
+  blurIn(overlay);
+  if (again) {
+    const ov = overlay.firstElementChild;
+    ov.innerHTML = drawerHTML(t);
+    ov.querySelector('.drawer').style.animation = 'none';
+    ov.querySelector('.drawer').setAttribute('tabindex', '-1');
+    ov.querySelector('.drawer').focus({ preventScroll: true });
+  } else overlay.innerHTML = `<div class="overlay ${side ? 'side' : ''}" ${side ? '' : 'data-action="close-overlay-bg"'}>${drawerHTML(t)}</div>`;
+  growDesc();
+  markOpen();
+  loadHistory('task_id', id).then((ok) => { if (ok && drawerId === id && !overlay.querySelector('.drawer :is(input, textarea):focus')) refreshDrawer(); });
 }
 function refreshDrawer() {
   const t = drawerId && getTask(drawerId);
@@ -160,6 +234,8 @@ function refreshDrawer() {
   const top = body ? body.scrollTop : 0;
   blurIn(ov); ov.innerHTML = drawerHTML(t);
   ov.querySelector('.drawer').style.animation = 'none';
+  growDesc();
+  markOpen();
   const nb = ov.querySelector('.drawer-body');
   if (nb) nb.scrollTop = top;
 }
@@ -172,9 +248,11 @@ new MutationObserver(() => {
     returnInfo = l && l.isConnected && l !== document.body ? { el: l, id: l.dataset && l.dataset.id, action: l.dataset && l.dataset.action } : null;
   }
   ovWasOpen = open;
+  const side = sideOpen();
+  if (document.body.classList.contains('has-side') !== side) { document.body.classList.toggle('has-side', side); fitLists(); navPill(); if (!side) markOpen(); }
   const d = overlay.querySelector('[role="dialog"], [role="alertdialog"]');
   if (d && !d.hasAttribute('aria-modal')) {
-    d.setAttribute('aria-modal', 'true');
+    d.setAttribute('aria-modal', String(!side));
     d.setAttribute('tabindex', '-1');
     try { d.focus({ preventScroll: true }); } catch (err) {}
   }
@@ -188,25 +266,27 @@ function restoreFocus() {
   const el = r.el && r.el.isConnected ? r.el : r.action ? [...document.querySelectorAll(r.id ? `[data-action="${r.action}"][data-id="${r.id}"]` : `[data-action="${r.action}"]`)].find(visible) : null;
   if (el && el.focus) { try { el.focus({ preventScroll: true }); } catch (err) {} }
 }
-function closeOverlay() { blurIn(overlay); overlay.innerHTML = ''; drawerId = null; dlgRec = null; setTimeout(restoreFocus, 0); }
+function closeOverlay() { blurIn(overlay); overlay.innerHTML = ''; drawerId = null; dlgRec = null; S.descEdit = false; setTimeout(restoreFocus, 0); }
 
 function projectDialog(p, opts) {
   const emoji = p ? p.emoji : EMOJIS[0];
   const grp = isGroup(p), groups = liveGroups().filter((g) => !p || g.id !== p.id);
   const curParent = p ? (p.parent_id || '') : ((opts && opts.parent) || '');
-  const ttl = p ? (grp ? 'Editar grupo' : 'Editar projeto') : 'Novo projeto';
+  const ttl = p ? (grp ? 'Editar grupo' : 'Editar projeto') : 'Novo projeto', model = !p && opts && opts.model ? S.templates.find((x) => x.id === opts.model) : null;
   blurIn(overlay); overlay.innerHTML = `<div class="overlay center" data-action="close-overlay-bg"><div class="dialog" role="dialog" aria-label="${ttl}">
       <h2>${ttl}</h2>
+      ${model ? `<p class="dlg-text">Modelo “${esc(model.name)}”: ${plural(modelTasks(model.data.text).length, 'tarefa', 'tarefas')}.</p>` : ''}
       <form data-form="project" data-id="${p ? p.id : ''}">
-        ${!p ? '<div class="field"><label for="pj-kind">Tipo</label><select class="select" id="pj-kind" name="kind"><option value="project">Projeto (tem tarefas)</option><option value="group">Grupo (reúne projetos)</option></select></div>' : ''}
+        ${model ? `<input type="hidden" name="model" value="${model.id}">` : ''}${!p && !model ? '<div class="field"><label for="pj-kind">Tipo</label><select class="select" id="pj-kind" name="kind"><option value="project">Projeto (tem tarefas)</option><option value="group">Grupo (reúne projetos)</option></select></div>' : ''}
         <div class="field"><label for="pj-name">Nome</label><input class="input" id="pj-name" name="name" value="${esc(p ? p.name : '')}" placeholder="Ex.: Site portfólio" required maxlength="60"></div>
         ${!grp && groups.length ? `<div class="field" id="pj-parent-wrap"><label for="pj-parent">Dentro de</label><select class="select" id="pj-parent" name="parent"><option value="">Nenhum grupo</option>${groups.map((g) => `<option value="${g.id}" ${g.id === curParent ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></div>` : ''}
-        <div class="field"><label for="pj-desc">Descrição</label><input class="input" id="pj-desc" name="description" value="${esc(p ? p.description : '')}" placeholder="Opcional" maxlength="120"></div>
+        <div class="field"><label for="pj-desc">Descrição</label><input class="input" id="pj-desc" name="description" value="${esc(p ? p.description : model ? model.data.description || '' : '')}" placeholder="Opcional" maxlength="120"></div>
         <input type="hidden" name="emoji" value="${esc(emoji)}">
         <div class="field"><span class="lbl">Cor</span><input type="hidden" name="color" value="${esc(colorOf(p))}">
           <div class="color-pick"><button type="button" class="sw none ${!colorOf(p) ? 'on' : ''}" data-action="pick-color" data-value="" aria-label="Cor automática" title="Cor automática" aria-pressed="${!colorOf(p)}"></button>${COLORS.map((c) => `<button type="button" class="sw ${colorOf(p) === c ? 'on' : ''}" style="background:${c}" data-action="pick-color" data-value="${c}" aria-label="${COLOR_NAMES[COLORS.indexOf(c)]}" title="${COLOR_NAMES[COLORS.indexOf(c)]}" aria-pressed="${colorOf(p) === c}"></button>`).join('')}</div></div>
+        ${p && !grp ? `<button type="button" class="link-btn pj-model" data-action="model-save" data-id="${p.id}">Salvar como modelo</button>` : ''}
         <div class="acts">
-          ${p ? `<div class="l"><button type="button" class="btn" data-action="archive-project" data-id="${p.id}">${icon('archive', 15)}Arquivar</button><button type="button" class="btn danger ghost" data-action="delete-project" data-id="${p.id}">Excluir</button></div>` : '<span></span>'}
+          ${p ? `<div class="l"><button type="button" class="btn" data-action="archive-project" data-id="${p.id}">${icon('archive', 15)}Arquivar</button><button type="button" class="btn danger ghost" data-action="delete-project" data-id="${p.id}">Excluir</button></div>` : `<div class="l"><button type="button" class="link-btn" data-action="models">Modelos</button></div>`}
           <div class="r"><button type="button" class="btn" data-action="close-overlay">Cancelar</button><button class="btn primary" type="submit">${p ? 'Salvar' : 'Criar'}</button></div>
         </div>
       </form></div></div>`;
@@ -285,19 +365,56 @@ function searchData(query) {
   });
   return { tasks, fin };
 }
+// Comandos da busca. "keys" são palavras extras que também encontram o comando.
+function commands() {
+  const dark = document.documentElement.dataset.theme === 'dark', go = (h) => () => { location.hash = h; };
+  const run = realTasks().find((t) => t.timer_started_at);
+  return [
+    { id: 'new-task', ic: 'plus', label: 'Nova tarefa', sub: 'N', keys: 'criar adicionar', run: () => newTaskSheet() },
+    { id: 'focus', ic: PM.running ? 'pause' : 'timer', label: PM.running ? 'Pausar o Pomodoro' : `Iniciar foco de ${PM.cfg.focus} min`, keys: 'pomodoro timer concentrar', run: () => { if (PM.running) pomoPause(); else { if (PM.mode !== 'focus') pomoSetMode('focus'); pomoStart(); } render(); } },
+    ...(run ? [{ id: 'stop', ic: 'pause', label: 'Pausar o cronômetro', sub: run.title, keys: 'parar tempo', run: () => { stopTimer(run); render(); } }] : []),
+    { id: 'theme', ic: dark ? 'sun' : 'moon', label: dark ? 'Mudar para o tema claro' : 'Mudar para o tema escuro', keys: 'aparencia cor modo', run: () => { setTheme(dark ? 'light' : 'dark'); render(); } },
+    { id: 'home', ic: 'home', label: 'Ir para Visão geral', keys: 'inicio hoje', run: go('#/') },
+    { id: 'cal', ic: 'calendar', label: 'Ir para Calendário', keys: 'semana agenda prazos', run: go('#/calendario') },
+    { id: 'fin', ic: 'wallet', label: 'Ir para Finanças', keys: 'contas dinheiro', run: go('#/financas') },
+    { id: 'pomo', ic: 'timer', label: 'Ir para Pomodoro', keys: 'foco', run: go('#/pomodoro') },
+    { id: 'refs', ic: 'link', label: 'Ir para Referências', keys: 'moodboard quadro links', run: go('#/referencias') },
+    { id: 'review', ic: 'listcheck', label: 'Ir para Revisão semanal', keys: '', run: go('#/revisao') },
+    { id: 'new-project', ic: 'folder', label: 'Novo projeto', keys: 'criar', run: () => projectDialog(null) },
+    { id: 'look', ic: 'palette', label: 'Abrir Aparência', keys: 'tema cores', run: () => appearanceDialog() },
+    { id: 'backup', ic: 'download', label: 'Exportar backup', keys: 'salvar dados', run: () => exportBackup() }
+  ];
+}
+let cmdText = '';
+function runCommand(id) {
+  closeOverlay();
+  if (id === 'create') { newTaskSheet(); const i = document.getElementById('sa-title'); if (i) { i.value = cmdText; quickRead(i); } return; }
+  if (id.startsWith('proj:')) { location.hash = `#/p/${id.slice(5)}`; return; }
+  if (id.startsWith('ref:')) { const n = getRef(id.slice(4)); if (!n) return; mb.sel = { t: 'i', id: n.id }; location.hash = isRefBox(n) ? `#/referencias/${n.id}` : `#/referencias${n.parent_id ? '/' + n.parent_id : ''}`; return; }
+  const c = commands().find((x) => x.id === id);
+  if (c) c.run();
+}
+const cmdRow = (c) => `<li><button type="button" class="search-row cmd" data-action="search-open" data-kind="cmd" data-id="${c.id}"><span class="search-ico">${c.mark || icon(c.ic, 17)}</span><span class="fin-txt"><b>${esc(c.label)}</b>${c.sub && c.sub.length > 1 ? `<small>${esc(c.sub)}</small>` : ''}</span>${c.sub && c.sub.length === 1 ? `<kbd class="kbd">${c.sub}</kbd>` : ''}</button></li>`;
 function searchResults(query) {
-  const r = searchData(query);
-  if (!r) return '<p class="search-hint">Digite para buscar em todos os projetos e em Finanças.</p>';
-  if (!r.tasks.length && !r.fin.length) return '<p class="search-hint">Nada encontrado. Tente outra palavra.</p>';
+  const r = searchData(query), words = fold(query).split(/\s+/).filter(Boolean);
+  cmdText = String(query || '').trim();
+  const block = (title, list) => (list.length ? `<section><h3>${title}</h3><ul>${list.map(cmdRow).join('')}</ul></section>` : '');
+  const proj = (p) => ({ id: `proj:${p.id}`, mark: pmark(p), label: pathName(p), sub: `${projCounts(p.id).total - projCounts(p.id).done} abertas` });
+  if (!r) return block('Ações', commands().filter((c) => !/^Ir para/.test(c.label)).slice(0, 4)) + block('Projetos', liveProjects().slice(0, 5).map(proj)) + block('Ir para', commands().filter((c) => /^Ir para/.test(c.label)));
+  const hit = (s) => words.every((w) => fold(s).includes(w));
+  const cmds = commands().filter((c) => hit(`${c.label} ${c.keys}`)).slice(0, 4), projs = treeLive().filter((p) => hit(pathName(p))).slice(0, 5).map(proj);
+  const refs = S.refs.filter((n) => hit([n.title, n.url, n.note].join(' '))).slice(0, 5).map((n) => ({ id: `ref:${n.id}`, ic: isRefBox(n) ? 'folder' : n.kind === 'text' ? 'edit' : 'link', label: refName(n), sub: refKindLabel(n) }));
+  const create = block('', [{ id: 'create', ic: 'plus', label: `Criar tarefa “${cmdText.length > 60 ? cmdText.slice(0, 59) + '…' : cmdText}”` }]).replace('<h3></h3>', '');
+  if (!r.tasks.length && !r.fin.length && !cmds.length && !projs.length && !refs.length) return `<p class="search-hint">Nada encontrado para “${esc(cmdText)}”.</p>${create}`;
   const row = (kind, id, line, ico, title, sub, done) => `<li><button type="button" class="search-row ${done ? 'done' : ''}" data-action="search-open" data-kind="${kind}" data-id="${id}" data-line="${line}"><span class="search-ico">${ico}</span><span class="fin-txt"><b>${esc(title)}</b><small>${esc(sub)}</small></span></button></li>`;
   const group = (title, items, max, draw) => (items.length ? `<section><h3>${title} <small>${items.length}</small></h3><ul>${items.slice(0, max).map(draw).join('')}</ul>${items.length > max ? `<p class="search-hint">Mais ${items.length - max}. Digite mais para refinar.</p>` : ''}</section>` : '');
-  return group('Tarefas', r.tasks, 20, (t) => { const p = getProject(t.project_id); return row('task', t.id, '', pmark(p), t.title, `${isArchived(p) ? 'Arquivada · ' : ''}${p.name} · ${t.recurrence ? 'Recorrente' : STATUS[t.status]}`, t.status === 'done'); })
-    + group('Finanças', r.fin, 12, (f) => row('fin', f.id, f.line, icon(FIN[f.it.kind].ico, 16), f.title, f.sub));
+  return block('Ações', cmds) + block('Projetos', projs) + group('Tarefas', r.tasks, 20, (t) => { const p = getProject(t.project_id); return row('task', t.id, '', pmark(p), t.title, `${isArchived(p) ? 'Arquivada · ' : ''}${p.name} · ${t.recurrence ? 'Recorrente' : STATUS[t.status]}`, t.status === 'done'); })
+    + group('Finanças', r.fin, 12, (f) => row('fin', f.id, f.line, icon(FIN[f.it.kind].ico, 16), f.title, f.sub)) + block('Referências', refs) + create;
 }
 function searchDialog() {
   blurIn(overlay); drawerId = null; dlgRec = null;
   overlay.innerHTML = `<div class="overlay center search-bg" data-action="close-overlay-bg"><div class="dialog search-dialog" role="dialog" aria-modal="true" aria-label="Busca geral">
-      <div class="search-head"><label class="search">${icon('search', 17)}<input id="gs-q" type="search" placeholder="Buscar tarefa, conta ou pessoa" aria-label="Buscar em tarefas e finanças" autocomplete="off" enterkeyhint="search"></label>
+      <div class="search-head"><label class="search">${icon('search', 17)}<input id="gs-q" type="search" placeholder="Buscar ou fazer algo" aria-label="Buscar tarefas, projetos, contas e comandos" autocomplete="off" enterkeyhint="search"></label>
         <button type="button" class="icon-btn" data-action="close-overlay" aria-label="Fechar busca">${icon('x', 18)}</button></div>
       <div class="search-results" id="gs-results" aria-live="polite">${searchResults('')}</div></div></div>`;
   const i = document.getElementById('gs-q'); if (i) i.focus();
@@ -366,36 +483,4 @@ function seedDemo() {
   createTemplate(p.id, { title: 'Revisar métricas da semana', priority: 3, rec: { freq: 'weekly', days: [1], interval: 1, day: null, paused: false }, start: ymd(new Date()) });
   location.hash = `#/p/${p.id}`;
   render();
-}
-
-/* ---------- adição rápida: "Carrossel amanhã !4 #social" ---------- */
-const WEEKDAYS = { domingo: 0, segunda: 1, terca: 2, quarta: 3, quinta: 4, sexta: 5, sabado: 6 };
-// Só lê atalhos no fim do texto, para não mexer em palavras que fazem parte do título.
-function parseQuick(raw) {
-  const words = String(raw).trim().split(/\s+/), out = { labels: [] };
-  while (words.length > 1) {
-    const w = words[words.length - 1], low = fold(w), before = fold(words[words.length - 2]);
-    let m, due = null;
-    if (/^![1-5]$/.test(w) && !out.priority) out.priority = Number(w[1]);
-    else if (/^#\p{L}[\p{L}\p{N}_-]*$/u.test(w)) { const l = w.slice(1, 25); if (!out.labels.includes(l)) out.labels.unshift(l); }
-    else {
-      const today = startOfDay(new Date()), dayWord = !['a', 'da', 'de', 'do', 'na', 'no'].includes(before);
-      if (low === 'hoje' && dayWord) due = today;
-      else if (low === 'amanha' && dayWord) due = addDays(today, 1);
-      else if (Object.prototype.hasOwnProperty.call(WEEKDAYS, low) && dayWord) due = addDays(today, ((WEEKDAYS[low] - today.getDay() + 6) % 7) + 1);
-      else if ((m = /^(\d{1,2})\/(\d{1,2})$/.exec(w))) {
-        const d = new Date(today.getFullYear(), m[2] - 1, +m[1]);
-        if (d.getMonth() === m[2] - 1) { if (d < today) d.setFullYear(d.getFullYear() + 1); due = d; }
-      }
-      if (!due || out.due_date) break;
-      out.due_date = ymd(due);
-    }
-    words.pop();
-  }
-  out.title = words.join(' ');
-  return out;
-}
-function quickSummary(q) {
-  const parts = [q.due_date ? `prazo ${shortDate(q.due_date)}` : '', q.priority ? `prioridade ${PRIO[q.priority].toLowerCase()}` : '', ...q.labels.map((l) => `#${l}`)].filter(Boolean);
-  return parts.length ? `Tarefa criada · ${parts.join(' · ')}` : '';
 }

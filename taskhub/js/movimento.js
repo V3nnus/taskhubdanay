@@ -12,24 +12,39 @@ const SYM_PATHS = [
 const sym = (cls = '', style = '') => `<svg class="sym ${cls}" viewBox="0 0 108.97 114.55" aria-hidden="true" focusable="false"${style ? ` style="${style}"` : ''}>${SYM_PATHS.map(([k, d]) => `<path class="sym-${k}" d="${d}"/>`).join('')}</svg>`;
 
 /* ---------- FLIP: itens deslizam do lugar antigo para o novo depois do render ---------- */
-const FLIP_SEL = '.task[data-id], .card-t[data-card], .hb[data-k], .proj-card, .fin-row, .search-row';
+const FLIP_SEL = '.task[data-id], .dl-item[data-id], .card-t[data-card], .hb[data-k], .proj-card, .fin-row, .search-row, .cal-it[data-id]:not(.rec), .rv-row[data-id]';
+const flipGroup = (el) => (el.matches('.task, .dl-item') ? 'tarefa' : el.className.split(' ')[0]); // a linha segue a tarefa de um bloco a outro
 const flipKey = (el) => el.dataset.id || el.dataset.card || el.dataset.k || el.getAttribute('href') || el.dataset.id;
 function flipCapture() {
   if (motionOff()) return null;
   const m = new Map();
-  document.querySelectorAll(FLIP_SEL).forEach((el) => { const k = flipKey(el); if (k) m.set(el.className.split(' ')[0] + '|' + k, el.getBoundingClientRect()); });
+  document.querySelectorAll(FLIP_SEL).forEach((el) => { const k = flipKey(el); if (k) m.set(flipGroup(el) + '|' + k, el.getBoundingClientRect()); });
   return { m, hash: location.hash };
 }
 function flipPlay(F) {
   if (!F || F.hash !== location.hash || motionOff()) return;
   document.querySelectorAll(FLIP_SEL).forEach((el) => {
-    const k = flipKey(el), r0 = k && F.m.get(el.className.split(' ')[0] + '|' + k);
-    if (!r0) return;
+    const k = flipKey(el), r0 = k && F.m.get(flipGroup(el) + '|' + k);
+    if (!r0 || !r0.width || el.hidden) return;
     const r1 = el.getBoundingClientRect(), dx = r0.left - r1.left, dy = r0.top - r1.top;
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
     if (Math.abs(dy) > window.innerHeight) return; // muito longe: não anima
     el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 320, easing: 'cubic-bezier(.2, .8, .2, 1)' });
   });
+}
+
+/* ---------- do cartão ao projeto: o nome vira o título e a bolinha vira a barra de progresso (e o caminho de volta) ---------- */
+function projMorphOff() { document.querySelectorAll('[data-vt]').forEach((el) => { el.style.viewTransitionName = ''; el.removeAttribute('data-vt'); }); }
+function projMorph(id) {
+  projMorphOff();
+  if (!id) return () => {};
+  const card = document.querySelector(`.view .proj-card[href="#/p/${id}"]`), inProj = S.route.view === 'project' || document.querySelector('.view .proj-head');
+  const onPage = !card && inProj;
+  const name = card ? card.querySelector('h3') : onPage ? document.querySelector('.view .proj-head h1') : null;
+  const dot = card ? card.querySelector('.pmark') : onPage ? document.querySelector('.view .proj-prog .progress') : null;
+  const set = (el, n) => { if (!el) return; const r = el.getBoundingClientRect(); if (r.bottom < 0 || r.top > window.innerHeight) return; el.style.viewTransitionName = n; el.dataset.vt = n; };
+  set(name, 'proj-name'); set(dot, 'proj-dot');
+  return projMorphOff;
 }
 
 /* ---------- destaque que desliza nas abas e grupos de opções ---------- */
@@ -133,9 +148,41 @@ function mbWave(x, y) {
 /* ---------- símbolo: pílulas se separam e voltam (dia concluído, meta de água) ---------- */
 function symBurst() {
   if (motionOff()) return;
-  document.querySelectorAll('.brand .sym, .topbar .sym').forEach((el) => { el.classList.remove('burst'); void el.offsetWidth; el.classList.add('burst'); });
+  document.querySelectorAll('.brand .sym, .topbar .sym, .td-done .sym').forEach((el) => { el.classList.remove('burst'); void el.offsetWidth; el.classList.add('burst'); });
   const heat = document.querySelector('.view .heat');
   if (heat) { heat.classList.remove('wave'); void heat.offsetWidth; heat.classList.add('wave'); }
+}
+
+/* ---------- dia concluído: não sobrou nada em Hoje ---------- */
+const inToday = (t) => t.status !== 'done' && !t.recurrence && (t.status === 'doing' || !!(t.due_date && t.due_date <= ymd(new Date())));
+let winT = 0, winHot = false;
+// Vale a última tarefa de Hoje. Se Hoje já estava vazio, uma tarefa sem prazo também comemora, mas só uma vez por dia.
+function dayWin(hot) {
+  winHot = winHot || hot;
+  clearTimeout(winT);
+  winT = setTimeout(() => {
+    const day = ymd(new Date()), was = winHot, seen = (() => { try { return localStorage.getItem('taskhub:win') === day; } catch (e) { return false; } })();
+    winHot = false;
+    if (activeTasks().some(inToday) || !doneToday() || (!was && seen)) return;
+    lsSet('taskhub:win', day);
+    winShow();
+  }, 90); // espera a tela mudar (e o lote terminar)
+}
+function winShow() {
+  announce('Tudo feito por hoje');
+  spinLogo();
+  if (motionOff()) return;
+  // Na Visão geral o símbolo grande já está em Hoje; fora dela, no celular ou com uma janela aberta, aparece no centro.
+  const big = document.querySelector('.td-done .sym'), r = big && big.getBoundingClientRect();
+  if (r && r.top > 40 && r.bottom < window.innerHeight - 60 && !modalOpen()) return;
+  if (!calMob() && !modalOpen()) return;
+  document.querySelectorAll('.win').forEach((n) => n.remove());
+  const el = document.createElement('div');
+  el.className = 'win'; el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = `<div>${sym('burst')}<b>Tudo feito por hoje</b></div>`;
+  document.body.appendChild(el);
+  setTimeout(() => el.classList.add('out'), 1700);
+  setTimeout(() => el.remove(), 2100);
 }
 
 /* ---------- abertura: primeira vez no dia, ao carregar o app ---------- */
