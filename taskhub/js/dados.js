@@ -9,9 +9,10 @@ function stopTimer(t, silent) {
   updateTask(t, { time_spent: (t.time_spent || 0) + add, timer_started_at: null });
   if (!silent) logActivity('pause', taskMsg(t), t.project_id, t.id);
 }
+const runningTimers = () => realTasks().filter((t) => t.timer_started_at).sort((a, b) => a.timer_started_at.localeCompare(b.timer_started_at));
 function startTimer(t) {
   if (t.timer_started_at || t.recurrence || t.status === 'done' || inArchive(t)) return;
-  realTasks().forEach((o) => { if (o.timer_started_at && o.id !== t.id) stopTimer(o); }); // um cronômetro por vez
+  // vários cronômetros podem correr juntos; cada tarefa conta o próprio tempo
   const wasTodo = t.status === 'todo';
   updateTask(t, { timer_started_at: nowISO() });
   if (wasTodo) setStatus(t, 'doing');
